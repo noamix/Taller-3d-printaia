@@ -504,6 +504,17 @@ class TestCadYStl(unittest.TestCase):
 
 
 class TestProducto(unittest.TestCase):
+    def test_sku_entra_en_google(self):
+        # Google acepta SKU de hasta 50 caracteres; la base deja lugar para el sufijo de una variante
+        import producto_tienda
+        from datetime import date
+        largo = producto_tienda.sku_nuevo("Set de 6 posavasos tejidos con soporte para la mesa del living", date(2026, 11, 29))
+        self.assertTrue(largo.startswith("P3D-261129-set-de-6-posavasos"))
+        self.assertLessEqual(len(largo), producto_tienda.SKU_BASE_MAX)
+        self.assertFalse(largo.endswith("-"))
+        self.assertLessEqual(len(largo + "-MEDIANO-NARANJA"), producto_tienda.SKU_MAX)
+        self.assertEqual(producto_tienda.sku_nuevo("Embudo", date(2026, 11, 29)), "P3D-261129-embudo")
+
     def test_precio_y_borrador(self):
         import producto_tienda
         config = {"costos": {"precio_kwh": 100, "consumo_w": 200, "filamentos": {"PETG": {"precio_kg": 20000}},

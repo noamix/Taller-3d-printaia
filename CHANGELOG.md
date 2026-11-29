@@ -1,5 +1,14 @@
 # Cambios
 
+## 0.1.43 (29/11/2026)
+
+**SKU de hasta 50 caracteres, como pide Google.** Search Console avisó que en printaia.com.ar «la longitud de cadena del campo "sku" no es válida»: 16 SKU tenían entre 51 y 57 caracteres (`P3D-AAAAMMDD-` más hasta 40 letras del nombre, y el sufijo de la variante).
+
+- `producto_tienda.py` arma el SKU nuevo como `P3D-AAMMDD-<nombre>` con 32 caracteres como máximo (`sku_nuevo`), así queda lugar para el sufijo de una variante aunque combine dos atributos (`-MEDIANO-NARANJA`). Un `--sku` de más de 50 caracteres ahora se rechaza.
+- La skill `publicar` lo explica: el SKU de una variante es el del producto más `-SUFIJO`, y entre los dos no pasan de 50.
+- Los 16 SKU largos de la tienda se acortaron a `P3D-<número del producto>` y `P3D-<número>-<VARIANTE>`.
+- 1 prueba nueva (129 en total, 1 se saltea).
+
 ## 0.1.42 (27/11/2026)
 
 **Botón «Borrar» en el panel, con confirmación.** Pedido de Leo: «tendríamos que tener un botón de borrar y que antes de hacerlo pida confirmación para borrar modelos completos incluido todo lo guardado».

@@ -65,6 +65,17 @@ def _slug(texto: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-")[:40]
 
 
+# Google (fichas de comerciante y Merchant Center) acepta SKU de hasta 50 caracteres. La base deja lugar
+# para el sufijo de una variante, aunque combine dos atributos («-MEDIANO-NARANJA»): SKU de variante = base + "-" + SUFIJO.
+SKU_MAX = 50
+SKU_BASE_MAX = 32
+
+
+def sku_nuevo(nombre: str, dia: date | None = None) -> str:
+    base = f"P3D-{(dia or date.today()):%y%m%d}-"
+    return base + _slug(nombre)[: SKU_BASE_MAX - len(base)].rstrip("-")
+
+
 def _redondear(valor: float, paso: float) -> float:
     return float(math.ceil(valor / paso) * paso) if paso else round(valor, 2)
 
@@ -189,7 +200,9 @@ def armar(args, config: dict) -> dict:
     titulo_ml = (textos or {}).get("titulo") or comun.una_linea(
         f"{args.nombre} impreso en 3D" + (f" {material}" if material else ""), 60)
     peso_kg = ((gramos or 0) + (tienda.get("peso_embalaje_g") or 0)) / 1000 if gramos else None
-    sku = args.sku or f"P3D-{date.today():%Y%m%d}-{_slug(args.nombre)}"
+    sku = args.sku or sku_nuevo(args.nombre)
+    if len(sku) > SKU_MAX:
+        raise SystemExit(f"El SKU «{sku}» tiene {len(sku)} caracteres: Google acepta hasta {SKU_MAX}.")
     etiquetas = [e.strip() for e in (args.etiquetas or "").split(",") if e.strip()]
     if material and material not in etiquetas:
         etiquetas.append(material)
