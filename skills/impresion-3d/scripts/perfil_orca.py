@@ -116,7 +116,8 @@ def _validar_valor(clave: str, valor: str, info: dict) -> list[tuple[str, str]]:
         if tipo.startswith("coInt") and "." in base:
             problemas.append((RECHAZO, f"{clave}={v}: se esperaba un número entero."))
             return problemas
-        if tipo.startswith(("coInt", "coFloat")) and not tipo.startswith("coFloatOrPercent") and v.endswith("%"):
+        # coFloatOrPercent y coFloatsOrPercents (por ejemplo internal_solid_infill_acceleration) aceptan "80%".
+        if tipo.startswith(("coInt", "coFloat")) and "OrPercent" not in tipo and v.endswith("%"):
             problemas.append((RECHAZO, f"{clave}={v}: este parámetro no acepta porcentaje."))
             return problemas
         numero = float(base)

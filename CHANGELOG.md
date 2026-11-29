@@ -1,5 +1,14 @@
 # Cambios
 
+## 0.1.44 (29/11/2026)
+
+**Perfiles con porcentajes, textos de productos que guardan algo y G-code de más de 25 MB.** Lo que apareció al procesar el lote 3 de Printables.
+
+- `perfil_orca.py` rechazaba `internal_solid_infill_acceleration=80%` aunque Orca lo guarda así: los parámetros de tipo `coFloatsOrPercents` (13, como esa aceleración) aceptan porcentaje igual que los `coFloatOrPercent`.
+- `textos_ia.py revisar` marcaba como «apto para lavavajillas» cualquier mención de la palabra, también en un «dispensador de pastillas para lavavajillas». Ahora nombrar lo que la pieza guarda («pastillas, tabletas, detergente o cápsulas para/de/del lavavajillas») no cuenta; decir que la pieza va al lavavajillas sigue marcándose.
+- La skill `impresion-3d` («Mañas conocidas») explica qué hacer cuando un G-code pasa los 25 MB y no se puede copiar con nombre a la carpeta de la pieza: aceleraciones y jerk parejos (Orca deja de escribir un `SET_VELOCITY_LIMIT` en cada tramo), relleno de líneas rectas en vez de gyroid, `resolution` para mallas finas y, si no alcanza, capa más alta en piezas grandes o funcionales.
+- 2 pruebas nuevas (131 en total, 1 se saltea).
+
 ## 0.1.43 (29/11/2026)
 
 **SKU de hasta 50 caracteres, como pide Google.** Search Console avisó que en printaia.com.ar «la longitud de cadena del campo "sku" no es válida»: 16 SKU tenían entre 51 y 57 caracteres (`P3D-AAAAMMDD-` más hasta 40 letras del nombre, y el sufijo de la variante).

@@ -213,6 +213,13 @@ class TestPerfil(unittest.TestCase):
         p = self.crear("proceso", "0.20mm Standard @Marca Prueba 300", {"sparse_infill_pattern": "giroide"})
         self.assertEqual(self.estado(p, "proceso")[0], comun.RECHAZO)
 
+    def test_porcentaje_en_listas_que_lo_aceptan(self):
+        # coFloatsOrPercents: Orca guarda "80%" en internal_solid_infill_acceleration.
+        p = self.crear("proceso", "0.20mm Standard @Marca Prueba 300", {"internal_solid_infill_acceleration": "80%"})
+        self.assertEqual(self.estado(p, "proceso")[0], comun.APROBADO, self.estado(p, "proceso")[1])
+        p = self.crear("proceso", "0.20mm Standard @Marca Prueba 300", {"wall_loops": "3%"})
+        self.assertEqual(self.estado(p, "proceso")[0], comun.RECHAZO)
+
     def test_scripts_y_plugins_rechazados(self):
         for clave, valor in (("post_process", "/tmp/x.sh"), ("slicing_pipeline_plugin", "Support Fins"),
                              ("plugins", "Support Fins;abc;SlicingPipeline")):
@@ -1394,6 +1401,16 @@ class TestPublicacion(unittest.TestCase):
                                                                           "falta «descripcion»"])
         self.assertIn("medida que no está en los datos", " ".join(textos_ia.revisar(
             {**self.BIEN, "descripcion": "Mide 10 x 5 x 2 cm."}, self.DATOS)))
+
+    def test_nombrar_lo_que_guarda_no_es_aptitud(self):
+        import textos_ia
+        # Un dispensador de pastillas para lavavajillas no dice que la pieza vaya al lavavajillas.
+        dispensador = {**self.BIEN, "titulo": "Dispensador de pastillas para lavavajillas en PETG",
+                       "descripcion_corta": "Guarda las pastillas de lavavajillas a mano.",
+                       "palabras_clave": ["pastillas para el lavavajillas"]}
+        self.assertEqual(textos_ia.revisar(dispensador, self.DATOS), [])
+        apto = {**dispensador, "descripcion": "Guarda las pastillas. Se puede lavar en el lavavajillas."}
+        self.assertIn("lavavajillas", " ".join(textos_ia.revisar(apto, self.DATOS)))
 
     def test_texto_por_linea_de_comandos(self):
         with tempfile.TemporaryDirectory() as d:

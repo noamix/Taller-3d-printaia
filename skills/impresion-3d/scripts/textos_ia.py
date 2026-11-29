@@ -49,6 +49,10 @@ RIESGOS = [
     (r"para (?:los |las )?(?:niñ|chic|beb)|juguete|infantil", "apto para chicos (pide certificación)"),
     (r"biodegradable|ecol[oó]gic|compostable|sustentable", "afirmación ambiental"),
 ]
+# Menciones que nombran lo que la pieza guarda o acompaña, sin decir que la pieza sea apta para eso.
+PERMITIDO = {
+    "lavavajillas": r"(?:pastillas?|tabletas?|detergentes?|c[aá]psulas?)\s+(?:para|del?)\s+(?:el\s+|los\s+)?lava\s?vajillas?",
+}
 PROMOCION = re.compile(r"oferta|gratis|env[ií]os?\b|descuento|promo|liquidaci[oó]n|mejor precio|cuotas|\bstock\b", re.I)
 CONTACTO = re.compile(r"https?://|www\.|\.com\b|\.ar\b|@|whats?app|\bwsp\b|instagram|facebook|tel[eé]fono|"
                       r"\b\d{8,}\b|llamanos|escribinos al", re.I)
@@ -199,9 +203,12 @@ def revisar(textos: dict, datos: dict) -> list[str]:
         problemas.append(f"la descripción tiene {len(t['descripcion'])} caracteres (máximo {LARGO_DESCRIPCION})")
     todo = "\n".join([t["titulo"], t["descripcion_corta"], t["descripcion"], " ".join(t["palabras_clave"])])
     for patron, que in RIESGOS:
-        encontrado = re.search(patron, todo, re.I)
+        # Nombrar lo que el producto guarda o para qué sirve no es afirmar una aptitud: «pastillas para
+        # lavavajillas» es lo que va adentro del dispensador, no que la pieza vaya al lavavajillas.
+        texto = re.sub(PERMITIDO[que], " ", todo, flags=re.I) if que in PERMITIDO else todo
+        encontrado = re.search(patron, texto, re.I)
         if encontrado:
-            problemas.append(f"afirma algo que no se puede sostener ({que}): «{_alrededor(todo, encontrado)}»")
+            problemas.append(f"afirma algo que no se puede sostener ({que}): «{_alrededor(texto, encontrado)}»")
     for regla, que in ((CONTACTO, "datos de contacto, enlaces o redes"), (MENCION_IA, "menciona la IA")):
         encontrado = regla.search(todo)
         if encontrado:
