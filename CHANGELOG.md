@@ -1,5 +1,14 @@
 # Cambios
 
+## 0.1.45 (02/12/2026)
+
+**La papelera también sirve para los modelos descartados de un lote.** Lo que faltó en el lote 9 de Printables: el florero con el STL roto quedó en `descartados/2026-12/` y Leo pidió mandarlo a la papelera, pero `mandar_a_la_papelera` solo aceptaba piezas.
+
+- **`mandar_a_la_papelera(carpeta)`** (servidor local `taller3d-orca`, que pasa a la versión 0.3.0) acepta además `descartados/AAAA-MM/<carpeta del modelo>`: una sola carpeta de modelo, dos niveles adentro, con un mes válido. Sigue rechazando todo lo demás: la carpeta `descartados` o un mes entero, subcarpetas, `..`, nombres que empiezan con punto, rutas absolutas y enlaces (también si el enlace es la carpeta del mes). Nunca borra para siempre y se usa solo después de la confirmación en el chat.
+- La skill `impresion-3d` explica qué mostrar antes de borrar un descartado (cuántos archivos, cuánto ocupa y su `motivo.md`) y dónde anotarlo. También explica cómo pasar a la PC archivos de más de 25 MB que no son G-code, proyectos ni perfiles: con `fileUuid`, como se hizo con el zip y el STL de 52 MB de Endless Love en el lote 10. `SECURITY.md` también lo explica.
+- 1 prueba nueva (132 en total, 1 se saltea): el descartado va a la papelera con su `.trashinfo` y el resto del mes queda; se rechazan las rutas malas y los enlaces.
+- **Para tenerlo:** además de actualizar el plugin, el servidor local nuevo tiene que quedar en `~/.local/share/taller-3d/abrir_orca.py` (con el instalador de nuevo, o `install -m 0644 "<carpeta del plugin>/instalador/abrir_orca.py" ~/.local/share/taller-3d/abrir_orca.py`), y después hay que reiniciar la app de Claude.
+
 ## 0.1.44 (29/11/2026)
 
 **Perfiles con porcentajes, textos de productos que guardan algo y G-code de más de 25 MB.** Lo que apareció al procesar el lote 3 de Printables.

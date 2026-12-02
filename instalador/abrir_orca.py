@@ -7,9 +7,10 @@
                                  trabajo del taller. No lamina, no imprime, no manda nada a la impresora, no escribe
                                  ni borra archivos.
   mandar_a_la_papelera(carpeta)  manda a la papelera de la PC (se recupera desde ahí hasta que se vacía) la carpeta
-                                 entera de una pieza: impresiones/AAAA-MM-DD_nombre o disenos/AAAA-MM-DD_nombre, y
-                                 nada más. Claude la usa solo después de que el usuario confirmó en el chat, viendo qué
-                                 se borra. Nunca borra para siempre.
+                                 entera de una pieza (impresiones/AAAA-MM-DD_nombre o disenos/AAAA-MM-DD_nombre) o de
+                                 un modelo descartado (descartados/AAAA-MM/<carpeta del modelo>), y nada más. Claude la
+                                 usa solo después de que el usuario confirmó en el chat, viendo qué se borra. Nunca
+                                 borra para siempre.
 
 Lo arranca la app de escritorio de Claude (entrada "taller3d-orca" de claude_desktop_config.json, que escribe el
 instalador). La configuración sale solo de esa entrada, nunca de la herramienta ni de archivos que Claude pueda
@@ -40,8 +41,9 @@ import urllib.parse
 import zipfile
 
 NOMBRE = "taller3d-orca"
-VERSION = "0.2.0"
-INFO = {"name": NOMBRE, "title": "Taller 3D: abrir en OrcaSlicer y mandar piezas a la papelera", "version": VERSION}
+VERSION = "0.3.0"
+INFO = {"name": NOMBRE, "title": "Taller 3D: abrir en OrcaSlicer y mandar piezas o descartados a la papelera",
+        "version": VERSION}
 VERSIONES_MODERNAS = ("2026-07-28",)
 VERSIONES_LEGADAS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 META_VERSION = "io.modelcontextprotocol/protocolVersion"
@@ -61,9 +63,9 @@ INSTRUCCIONES = (
     "de la carpeta de trabajo del taller: usala cuando el usuario pida ver o abrir una pieza en Orca, también cuando "
     "el pedido llega desde el panel. Solo abre la ventana: imprimir es siempre del usuario; nunca uses la pestaña "
     "Dispositivo de Orca ni sus botones Imprimir o Enviar. mandar_a_la_papelera manda a la papelera de la PC la "
-    "carpeta entera de una pieza (impresiones/… o disenos/…): usala SOLO después de mostrarle al usuario qué se borra "
-    "(cuántos archivos y cuánto ocupa, y si está en la tienda) y de que confirme en el chat. Nunca borra para siempre "
-    "ni toca nada fuera de esa carpeta.")
+    "carpeta entera de una pieza (impresiones/… o disenos/…) o de un modelo descartado (descartados/AAAA-MM/…): usala "
+    "SOLO después de mostrarle al usuario qué se borra (cuántos archivos y cuánto ocupa, y si está en la tienda) y de "
+    "que confirme en el chat. Nunca borra para siempre ni toca nada fuera de esa carpeta.")
 MAX_ARCHIVOS_CONTADOS = 100000
 
 HERRAMIENTA = {
@@ -104,15 +106,16 @@ PAPELERA = {
     "title": "Mandar una pieza a la papelera",
     "description": (
         "Manda a la papelera de la PC del usuario la carpeta entera de una pieza del taller 3D, con todo lo que tiene "
-        "adentro (modelo, G-code, proyecto de Orca, fotos, publicación). Se puede recuperar desde la papelera hasta "
-        "que el usuario la vacíe: nunca borra para siempre. Usala SOLO después de que el usuario confirmó en el chat "
-        "que quiere borrar esa pieza, viendo qué se borra. No toca nada fuera de esa carpeta, ni la tienda. "
-        "`carpeta`: relativa a la carpeta de trabajo, impresiones/AAAA-MM-DD_nombre o disenos/AAAA-MM-DD_nombre."),
+        "adentro (modelo, G-code, proyecto de Orca, fotos, publicación), o la de un modelo descartado de un lote. Se "
+        "puede recuperar desde la papelera hasta que el usuario la vacíe: nunca borra para siempre. Usala SOLO después "
+        "de que el usuario confirmó en el chat que quiere borrar esa carpeta, viendo qué se borra. No toca nada fuera "
+        "de esa carpeta, ni la tienda. `carpeta`: relativa a la carpeta de trabajo, impresiones/AAAA-MM-DD_nombre, "
+        "disenos/AAAA-MM-DD_nombre o descartados/AAAA-MM/<carpeta del modelo>."),
     "inputSchema": {
         "type": "object",
         "properties": {
             "carpeta": {"type": "string", "minLength": 1, "maxLength": MAX_RUTA,
-                        "description": "La carpeta de la pieza, relativa a la carpeta de trabajo."},
+                        "description": "La carpeta de la pieza o del descartado, relativa a la carpeta de trabajo."},
         },
         "required": ["carpeta"],
         "additionalProperties": False,
@@ -475,13 +478,18 @@ def lanzar(comando: list[str], ruta: str, entorno) -> dict:
 # --- Mandar una pieza a la papelera ----------------------------------------------------------------------------
 
 CARPETAS_DE_PIEZAS = ("impresiones", "disenos")
+CARPETA_DE_DESCARTADOS = "descartados"
 RE_PIEZA = re.compile(r"^\d{4}-\d{2}-\d{2}_[^\\/:]+$")
+RE_MES = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+RE_DESCARTADO = re.compile(r"^[^\\/:.][^\\/:]*$")          # una carpeta que no empieza con punto (ni . ni ..)
 
 
 def validar_pieza(pedida, raiz: str) -> str:
-    """La ruta real de la carpeta de una pieza (impresiones/… o disenos/…, un nivel adentro); si no, Rechazo."""
-    uso = ("Solo mando a la papelera la carpeta de una pieza, relativa a la carpeta de trabajo: "
-           "impresiones/AAAA-MM-DD_nombre o disenos/AAAA-MM-DD_nombre.")
+    """La ruta real de la carpeta de una pieza (impresiones/… o disenos/…, un nivel adentro) o de un modelo descartado
+    (descartados/AAAA-MM/…, dos niveles adentro); si no, Rechazo."""
+    uso = ("Solo mando a la papelera la carpeta de una pieza o de un modelo descartado, relativa a la carpeta de "
+           "trabajo: impresiones/AAAA-MM-DD_nombre, disenos/AAAA-MM-DD_nombre o descartados/AAAA-MM/<carpeta del "
+           "modelo>.")
     if not isinstance(pedida, str) or not pedida.strip():
         raise Rechazo("Falta `carpeta`. " + uso)
     if len(pedida) > MAX_RUTA or _con_control(pedida):
@@ -490,19 +498,22 @@ def validar_pieza(pedida, raiz: str) -> str:
     if "://" in texto or texto.startswith(("~", "/", "\\")) or re.match(r"^[A-Za-z]:", texto):
         raise Rechazo(uso)
     partes = texto.replace("\\", "/").strip("/").split("/")
-    if len(partes) != 2 or partes[0] not in CARPETAS_DE_PIEZAS or not RE_PIEZA.match(partes[1]) \
-            or partes[1].endswith((".", " ")):
+    pieza = len(partes) == 2 and partes[0] in CARPETAS_DE_PIEZAS and RE_PIEZA.match(partes[1])
+    descartado = len(partes) == 3 and partes[0] == CARPETA_DE_DESCARTADOS and RE_MES.match(partes[1]) \
+        and RE_DESCARTADO.match(partes[2])
+    if not (pieza or descartado) or partes[-1].endswith((".", " ")):
         raise Rechazo(uso)
-    padre = os.path.join(raiz, partes[0])
-    candidato = os.path.join(padre, partes[1])
-    if os.path.islink(padre) or os.path.islink(candidato):
+    padres = [os.path.join(raiz, *partes[:i]) for i in range(1, len(partes))]
+    padre = padres[-1]
+    candidato = os.path.join(padre, partes[-1])
+    if any(os.path.islink(ruta) for ruta in padres + [candidato]):
         raise Rechazo("Esa carpeta es un enlace: no la toco. Borrala a mano si querés.")
     real = os.path.realpath(candidato)
     if os.path.normcase(os.path.dirname(real)) != os.path.normcase(os.path.realpath(padre)) \
             or not dentro_de(real, raiz):
         raise Rechazo(uso)
     if not os.path.isdir(real):
-        raise Rechazo(f"No existe la carpeta {partes[0]}/{partes[1]} en el taller (¿ya estaba borrada?).")
+        raise Rechazo(f"No existe la carpeta {'/'.join(partes)} en el taller (¿ya estaba borrada?).")
     return real
 
 

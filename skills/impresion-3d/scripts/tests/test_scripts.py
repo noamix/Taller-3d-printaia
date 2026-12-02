@@ -3068,6 +3068,47 @@ class TestBorrar(unittest.TestCase):
         sin_carpeta = self.ao.Servidor({"XDG_DATA_HOME": str(self.datos)})
         self.assertTrue(sin_carpeta.papelera({"carpeta": "disenos/2026-11-20_tapa"})[1])
 
+    def test_a_la_papelera_un_modelo_descartado(self):
+        """0.1.45: también la carpeta de un modelo descartado de un lote (descartados/AAAA-MM/<carpeta>), y nada más."""
+        srv = self.ao.Servidor(self.entorno)
+        mes = self.raiz / "descartados" / "2026-12"
+        florero = mes / "1106873_florero-moderno"
+        (florero / "stl").mkdir(parents=True)
+        (florero / "motivo.md").write_text("STL roto", encoding="utf-8")
+        (florero / "stl" / "1.stl").write_bytes(b"s" * 1000)
+        (mes / "2000_otro").mkdir()
+        afuera = self.tmp / "afuera"
+        (afuera / "x").mkdir(parents=True)
+        (self.raiz / "descartados" / "2026-11").symlink_to(afuera, target_is_directory=True)   # el mes es un enlace
+        (mes / "3000_enlace").symlink_to(afuera, target_is_directory=True)                     # el modelo es un enlace
+        for mala in ("descartados", "descartados/", "descartados/2026-12", "descartados/2026-12/",
+                     "descartados/2026-13/1106873_florero-moderno", "descartados/26-12/1106873_florero-moderno",
+                     "descartados/2026-12-02/1106873_florero-moderno", "descartados/2026-12/1106873_florero-moderno/stl",
+                     "descartados/2026-12/..", "descartados/2026-12/.", "descartados/2026-12/.oculto",
+                     "descartados/2026-12/../../taller-3d", "descartados//2026-12/1106873_florero-moderno",
+                     "descartados/2026-11/x", "descartados/2026-12/3000_enlace", "descartados/2026-12/no-existe",
+                     "descartado/2026-12/1106873_florero-moderno", "impresiones/2026-12/1106873_florero-moderno",
+                     "descartados/1106873_florero-moderno", str(florero)):
+            salida, error = srv.papelera({"carpeta": mala})
+            self.assertTrue(error, mala)
+            self.assertFalse(salida["borrado"], mala)
+        self.assertTrue(florero.is_dir() and (afuera / "x").is_dir() and (mes / "2000_otro").is_dir())
+        salida, error = srv.papelera({"carpeta": "descartados\\2026-12\\1106873_florero-moderno\\"})  # barra de Windows
+        self.assertFalse(error, salida)
+        self.assertEqual((salida["borrado"], salida["carpeta"], salida["archivos"], salida["bytes"]),
+                         (True, "descartados/2026-12/1106873_florero-moderno", 2, 1008))
+        self.assertFalse(florero.exists())
+        self.assertTrue((mes / "2000_otro").is_dir())                              # el resto del mes queda
+        papelera = self.datos / "Trash"
+        self.assertTrue((papelera / "files" / florero.name / "stl" / "1.stl").is_file())
+        info = (papelera / "info" / f"{florero.name}.trashinfo").read_text(encoding="utf-8")
+        self.assertIn("Path=" + str(florero).replace(" ", "%20"), info)
+        otra, error = srv.papelera({"carpeta": "descartados/2026-12/1106873_florero-moderno"})
+        self.assertTrue(error)
+        self.assertIn("No existe la carpeta descartados/2026-12/1106873_florero-moderno", otra["mensaje"])
+        herramienta = {t["name"]: t for t in self.ao.HERRAMIENTAS}["mandar_a_la_papelera"]
+        self.assertIn("descartados/AAAA-MM/", herramienta["description"])
+
     def test_protocolo_y_panel(self):
         srv = self.ao.Servidor(self.entorno)
         self.ao.procesar(srv, {"jsonrpc": "2.0", "id": 1, "method": "initialize",
