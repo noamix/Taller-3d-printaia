@@ -198,6 +198,22 @@ def revisar(pub: dict) -> list[tuple[str, str]]:
         texto = "El texto sale de la plantilla: para qué sirve, medidas, material y cuidados."
     cambios = [c for c in textos.get("cambios") or [] if isinstance(c, str) and c.strip()]
     items.append(("ok", texto + (f" Corrigió: {'; '.join(cambios)}." if cambios else "")))
+    p = pub.get("producto") or {}
+    if p.get("type") == "variable":
+        opciones = [str((v.get("attributes") or [{}])[0].get("option", "")) for v in p.get("variations") or []]
+        items.append(("ok", f"Producto con {len(opciones)} colores (una variación por color): {', '.join(opciones)}."))
+    if pub.get("reglas") == "printaia":
+        items.append(("ok", "Sigue las reglas de printaia: el sitio agrega solo «Material y cuidados» y las "
+                            "preguntas frecuentes, así que no van en la descripción."))
+    seo = pub.get("seo") or {}
+    if seo:
+        items.append(("ok", f"SEO (Rank Math): palabra clave «{seo.get('palabra_clave')}», título «{seo.get('titulo')}» "
+                            f"({len(str(seo.get('titulo') or ''))} caracteres)."))
+        meta = str(seo.get("descripcion") or "")
+        items.append(("ok" if 135 <= len(meta) <= 160 else "ojo",
+                      f"Meta descripción ({len(meta)}/160 caracteres): «{meta}»."))
+    for aviso in pub.get("avisos") or []:
+        items.append(("ojo", str(aviso)))
     items.append(("ok", "Se carga como borrador: no se ve en la tienda hasta que lo publiques vos."))
     return items
 
@@ -285,7 +301,7 @@ def generar(pub: dict, modo: str = "archivo", prefijo_fotos: str = "fotos/") -> 
 {parrafos}
 <h3>Características</h3>
 <ul>{puntos}</ul>
-<p class="aviso3d">{e(str(pub.get("aviso_3d") or ""))}</p>
+{f'<p class="aviso3d">{e(str(pub["aviso_3d"]))}</p>' if pub.get("aviso_3d") else ''}
 </section>
 {f'<section class="ficha"><h2>Ficha técnica</h2><table>{ficha}</table></section>' if ficha else ''}
 </main>

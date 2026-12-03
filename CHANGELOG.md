@@ -1,5 +1,24 @@
 # Cambios
 
+## 0.1.46 (03/12/2026)
+
+**Publicar para printaia con sus reglas, productos con colores y sin el aviso del marketplace.** La revisión del plugin mostró que `/publicar` no seguía la plantilla de printaia.com.ar (la skill de cuenta `printaia-cargar-productos`): repetía en la descripción lo que el sitio agrega solo, no cargaba el SEO de Rank Math y no podía cargar productos con colores.
+
+- **El aviso del marketplace:** `plugin.json` no declaraba a qué sitios se conecta el plugin. Ahora los lista en `network.hosts` (GitHub, OrcaSlicer, PyPI, Gemini y Hunyuan 3D). La tienda de cada usuario no va ahí: la conecta el conector local con la dirección que guarda el usuario.
+- **Reglas de la tienda** (`producto_tienda.py`): si `tienda.url` es printaia.com.ar, o `tienda.reglas` es `printaia` en `config.json`, la ficha sigue la plantilla de printaia. `--reglas ninguna` las apaga; para otra tienda no cambia nada.
+  - La descripción empieza con `<p><!--seo-claude--></p>` y un H2 con el nombre, y no lleva los cuidados del material, «Se puede hacer a medida» ni el aviso de la impresión 3D: el sitio agrega solo «Material y cuidados», las preguntas frecuentes y el enlace a la categoría. Si no queda entre 250 y 400 palabras, lo avisa.
+  - SEO de Rank Math en `meta_data`: palabra clave (el nombre en minúscula, sin paréntesis), título `{Nombre} - Impresión 3D | PrintaIA` (o `{Nombre} | PrintaIA` si no entra en 60) y meta descripción `{Nombre}. {frase}. Envíos a todo el país.` de 135 a 160 caracteres. La frase sale de `frase_seo` de los textos, de `--frase-seo` o del uso.
+  - 1 o 2 categorías, más «Regalos» (con más, no arma la ficha), y de 5 a 8 etiquetas con el material primero.
+  - Fotos: no sube la toma `tienda` (fondo cálido, que el sitio ya pone) y pasa las fotos reales a cuadradas de 1200 px con fondo blanco, sin recortar la pieza (`real-N.jpg`).
+  - Avisa si falta el peso o las medidas, que Andreani y Zipnova usan para cotizar el envío.
+- **Productos con colores:** `--colores "Negro,Blanco"` arma un producto variable con el atributo Color y una variación por color (SKU del producto más `-COLOR`, sin pasar de 50 caracteres). El CSV de WooCommerce sale con las filas de las variaciones y las columnas `Meta:` del SEO.
+- **Conector `taller3d-tienda` 0.4.0:** carga productos variables (crea, actualiza y borra solo las variaciones del taller; las demás no las toca y lo avisa) y el SEO de Rank Math. De `meta_data` solo acepta `rank_math_focus_keyword`, `rank_math_title`, `rank_math_description` y `printaia_sin_plantilla`; el resto lo ignora. Sigue cargando todo como borrador.
+- `textos_ia.py prompt --reglas printaia` pide de 3 a 5 párrafos (200 a 320 palabras, sin hablar del material) y `frase_seo`, que pasa por la misma revisión.
+- La vista previa muestra las reglas de la tienda, el SEO, los colores y lo que hay que revisar.
+- La skill `publicar` y `references/configuracion.md` lo explican.
+- 3 pruebas nuevas.
+- **Para tenerlo:** además de actualizar el plugin, el conector nuevo tiene que quedar en `~/.local/share/taller-3d/tienda_mcp.py` (con el instalador de nuevo, o `install -m 0644 "<carpeta del plugin>/instalador/tienda_mcp.py" ~/.local/share/taller-3d/tienda_mcp.py`), y después hay que reiniciar la app de Claude.
+
 ## 0.1.45 (02/12/2026)
 
 **La papelera también sirve para los modelos descartados de un lote.** Lo que faltó en el lote 9 de Printables: el florero con el STL roto quedó en `descartados/2026-12/` y Leo pidió mandarlo a la papelera, pero `mandar_a_la_papelera` solo aceptaba piezas.

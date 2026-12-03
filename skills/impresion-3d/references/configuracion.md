@@ -58,6 +58,7 @@ Vive en la PC del usuario, dentro de la carpeta de trabajo. El plugin no guarda 
 - `costos.fallas_pct` y `costos.mano_de_obra`: el porcentaje de impresiones que salen mal y lo que vale tu hora.
 - `costos.consumo_w` (de antes de la 0.1.14): consumo general si una impresora no tiene el suyo.
 - `tienda.plataforma`: `woocommerce`, `tiendanube`, `shopify`, `mercadolibre`, `otra` o null.
+- `tienda.reglas` (opcional): reglas propias de la tienda para `/publicar`. `printaia` sigue la plantilla de printaia.com.ar (skill de cuenta `printaia-cargar-productos`); `ninguna` las apaga. Si falta y `tienda.url` es printaia.com.ar, se usan las de printaia solas.
 - `tienda.margen_precio_pct`: el margen habitual sobre el precio. El `margen_pct` de antes era un recargo sobre el costo: `costos.py` lo convierte y avisa.
 - `tienda.canales`: comisión, cuotas, IVA sobre la comisión y cargo fijo de cada canal de venta (`references/costos.md`).
 - `tienda.costo_hora_maquina` (de antes de la 0.1.14): se usa solo si la impresora no tiene precio.

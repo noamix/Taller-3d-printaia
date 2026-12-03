@@ -21,6 +21,15 @@ Uso:
       --config config.json --uso "Fijar estantes livianos a la pared" \\
       [--categoria "Soportes"] [--etiquetas "soporte,PETG"] [--precio 4500] [--salida carpeta]
 
+Con --colores (dos o más), el producto es variable, con el atributo Color y una variación por color (SKU del
+producto más «-COLOR»).
+
+Reglas de la tienda: si la tienda es printaia.com.ar (o config.json dice "tienda": {"reglas": "printaia"}), la ficha
+sigue la plantilla de esa tienda (skill de cuenta printaia-cargar-productos): la descripción empieza con
+<!--seo-claude--> y un H2, no repite material y cuidados ni las preguntas frecuentes (el sitio los agrega solo),
+lleva el SEO de Rank Math, 1 o 2 categorías (más «Regalos») y de 5 a 8 etiquetas, y fotos cuadradas de 1200 px con
+fondo blanco. --reglas ninguna lo apaga.
+
 Con --plantilla, además completa una fila en la plantilla CSV que exporta otra plataforma
 (Tiendanube, Shopify, etc.), respetando sus encabezados exactos: plantilla_completa.csv.
 
@@ -39,6 +48,7 @@ import sys
 import unicodedata
 from datetime import date
 from pathlib import Path
+from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import comun  # noqa: E402
@@ -74,6 +84,114 @@ SKU_BASE_MAX = 32
 def sku_nuevo(nombre: str, dia: date | None = None) -> str:
     base = f"P3D-{(dia or date.today()):%y%m%d}-"
     return base + _slug(nombre)[: SKU_BASE_MAX - len(base)].rstrip("-")
+
+
+# Reglas propias de una tienda (la de Leo): las mismas de la skill de cuenta printaia-cargar-productos.
+REGLAS = ("printaia",)
+PRINTAIA = {
+    "sitio": "printaia.com.ar",
+    "marca": "PrintaIA",
+    "categoria_extra": "Regalos",      # no cuenta para el máximo de categorías
+    "max_categorias": 2,
+    "etiquetas": (5, 8),
+    "palabras": (250, 400),
+    "titulo_seo": 60,
+    "meta": (135, 160),
+    "cierre_meta": "Envíos a todo el país.",
+    "lado_foto": 1200,
+}
+
+
+def reglas_de_tienda(config: dict, pedidas: str | None = None) -> str | None:
+    """Las reglas propias de la tienda: "printaia" si la tienda es printaia.com.ar o config.json lo dice
+    ("tienda": {"reglas": "printaia"}); None si no. pedidas (--reglas) manda sobre las dos; "ninguna" las apaga."""
+    if pedidas:
+        return None if pedidas == "ninguna" else pedidas
+    tienda = config.get("tienda") or {}
+    elegidas = tienda.get("reglas")
+    if elegidas == "ninguna":
+        return None
+    if elegidas in REGLAS:
+        return elegidas
+    sitio = (urlparse(str(tienda.get("url") or "")).hostname or "").lower()
+    if sitio == PRINTAIA["sitio"] or sitio.endswith("." + PRINTAIA["sitio"]):
+        return "printaia"
+    return None
+
+
+def _sin_parentesis(texto: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"\([^)]*\)", " ", texto)).strip()
+
+
+def _cortar_palabras(texto: str, largo: int) -> str:
+    if len(texto) <= largo:
+        return texto
+    corte = texto[: largo + 1].rsplit(" ", 1)[0]
+    return corte.rstrip(" ,;:-")
+
+
+def seo_printaia(nombre: str, frase: str | None) -> tuple[list[dict], dict, list[str]]:
+    """El SEO de Rank Math de printaia: (meta_data para WooCommerce, resumen para la vista previa, avisos)."""
+    avisos = []
+    clave = _sin_parentesis(nombre).lower()
+    titulo = f"{nombre} - Impresión 3D | {PRINTAIA['marca']}"
+    if len(titulo) > PRINTAIA["titulo_seo"]:
+        titulo = f"{nombre} | {PRINTAIA['marca']}"
+    if len(titulo) > PRINTAIA["titulo_seo"]:
+        avisos.append(f"El título SEO tiene {len(titulo)} caracteres (más de {PRINTAIA['titulo_seo']}): "
+                      "conviene un nombre más corto.")
+    minimo, maximo = PRINTAIA["meta"]
+    cierre = PRINTAIA["cierre_meta"]
+    frase = re.sub(r"\s+", " ", str(frase or "")).strip().rstrip(".")
+    lugar = maximo - len(f"{nombre}. . {cierre}")
+    frase = _cortar_palabras(frase, lugar) if lugar > 0 else ""
+    meta = f"{nombre}. {frase}. {cierre}" if frase else f"{nombre}. {cierre}"
+    if len(meta) > maximo:
+        meta = _cortar_palabras(meta, maximo)
+    if len(meta) < minimo:
+        avisos.append(f"La meta descripción tiene {len(meta)} caracteres (pide de {minimo} a {maximo}): "
+                      "pasá una frase más larga con --frase-seo.")
+    meta_data = [{"key": "rank_math_focus_keyword", "value": clave},
+                 {"key": "rank_math_title", "value": titulo},
+                 {"key": "rank_math_description", "value": meta}]
+    return meta_data, {"palabra_clave": clave, "titulo": titulo, "descripcion": meta}, avisos
+
+
+def contar_palabras(html_texto: str) -> int:
+    texto = re.sub(r"<!--.*?-->|<[^>]+>", " ", html_texto, flags=re.S)
+    return len(re.findall(r"\w+", html.unescape(texto)))
+
+
+def cuadrar_fotos(salida: Path, reales: list[str], lado: int) -> tuple[list[str], list[str]]:
+    """Las fotos reales, cuadradas de lado × lado px con fondo blanco (sin recortar la pieza): escribe
+    real-N.jpg en la carpeta producto/ y devuelve esos nombres. Sin Pillow, las deja como están y lo avisa."""
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        return reales, ["No pude pasar las fotos reales a cuadradas de 1200 px (falta Pillow): revisalas a mano."]
+    nuevas, avisos = [], []
+    for i, nombre in enumerate(reales, 1):
+        origen = Path(salida) / nombre
+        try:
+            with Image.open(origen) as img:
+                img = ImageOps.exif_transpose(img).convert("RGB")
+                escala = lado / max(img.size)
+                img = img.resize((max(1, round(img.width * escala)), max(1, round(img.height * escala))),
+                                 Image.LANCZOS)
+                lienzo = Image.new("RGB", (lado, lado), "white")
+                lienzo.paste(img, ((lado - img.width) // 2, (lado - img.height) // 2))
+                destino = f"real-{i}.jpg"
+                lienzo.save(Path(salida) / destino, "JPEG", quality=90)
+                nuevas.append(destino)
+        except (OSError, ValueError):
+            avisos.append(f"No pude abrir la foto {nombre}: la dejé como estaba.")
+            nuevas.append(nombre)
+    return nuevas, avisos
+
+
+def sufijo_variacion(opcion: str, sku: str) -> str:
+    lugar = SKU_MAX - len(sku) - 1
+    return _slug(opcion).upper()[:lugar].rstrip("-")
 
 
 def _redondear(valor: float, paso: float) -> float:
@@ -135,11 +253,13 @@ IMAGENES = (".jpg", ".jpeg", ".png", ".webp")
 AVISO_ILUSTRATIVAS = ("Las imágenes son ilustrativas: la pieza real puede variar levemente en color y terminación.")
 
 
-def fotos_de(salida: Path, reales: list[str] | None = None) -> tuple[list[str], int]:
+def fotos_de(salida: Path, reales: list[str] | None = None, fondo_blanco: bool = False) -> tuple[list[str], int]:
     """Las fotos de la publicación, relativas a la carpeta producto/: primero las reales de la pieza impresa (las
-    pasa el usuario, por ejemplo ../foto.jpg) y después las de producto renderizadas que hay en la carpeta."""
+    pasa el usuario, por ejemplo ../foto.jpg) y después las de producto renderizadas que hay en la carpeta.
+    fondo_blanco: sin la toma «tienda» (fondo cálido), para una tienda que le pone el fondo sola (printaia)."""
     reales = [r for r in reales or [] if isinstance(r, str) and r.lower().endswith(IMAGENES)]
-    renders = sorted(p.name for p in Path(salida).glob("producto-*") if p.suffix.lower() in IMAGENES)
+    renders = sorted(p.name for p in Path(salida).glob("producto-*") if p.suffix.lower() in IMAGENES
+                     and not (fondo_blanco and p.stem.endswith("-tienda")))
     if (Path(salida) / "foto_producto.png").exists():
         renders.append("foto_producto.png")
     return reales + [r for r in renders if r not in reales], len(reales)
@@ -159,7 +279,20 @@ def armar(args, config: dict) -> dict:
     gcode = comun.cargar_json(args.informe_gcode) if args.informe_gcode else {}
     stl = comun.cargar_json(args.informe_stl) if args.informe_stl else {}
     textos = leer_textos(getattr(args, "textos", None))
-    fotos, reales = fotos_de(args.salida, getattr(args, "fotos_reales", None))
+    reglas = reglas_de_tienda(config, getattr(args, "reglas", None))
+    avisos = []
+    fotos, reales = fotos_de(args.salida, getattr(args, "fotos_reales", None), fondo_blanco=reglas == "printaia")
+    if reglas == "printaia" and reales:
+        cuadradas, aviso_fotos = cuadrar_fotos(args.salida, fotos[:reales], PRINTAIA["lado_foto"])
+        fotos = cuadradas + fotos[reales:]
+        avisos += aviso_fotos
+    colores = [c.strip() for c in (getattr(args, "colores", None) or "").split(",") if c.strip()]
+    colores = list(dict.fromkeys(colores))
+    if len(colores) == 1 and not args.color:
+        args.color, colores = colores[0], []
+    elif len(colores) == 1:
+        colores = []
+    color_texto = ", ".join(colores) if colores else args.color
     material = comun.normalizar_material(args.material) or gcode.get("material")
     est = gcode.get("estimaciones", {})
     gramos, segundos = est.get("gramos"), est.get("segundos")
@@ -173,13 +306,19 @@ def armar(args, config: dict) -> dict:
     puntos = []
     if medidas:
         puntos.append(f"Medidas: {medidas[0]:g} × {medidas[1]:g} × {medidas[2]:g} mm.")
-    puntos.append(f"Material: {material or 'a confirmar'}" + (f", color {args.color}." if args.color else "."))
+    if colores:
+        puntos.append(f"Material: {material or 'a confirmar'}. Colores: {color_texto}.")
+    else:
+        puntos.append(f"Material: {material or 'a confirmar'}" + (f", color {args.color}." if args.color else "."))
     if gramos:
         puntos.append(f"Peso aproximado: {gramos:.0f} g.")
-    puntos += CUIDADOS.get(material, [])
+    # Con printaia, los cuidados del material, la consulta y el aviso de la impresión 3D los agrega el sitio solo.
+    if reglas != "printaia":
+        puntos += CUIDADOS.get(material, [])
     if tienda.get("demora_dias"):
         puntos.append(f"Se fabrica a pedido: demora aproximada de {tienda['demora_dias']} días hábiles.")
-    puntos.append("Se puede hacer a medida o en otro color: consultanos.")
+    if reglas != "printaia":
+        puntos.append("Se puede hacer a medida o en otro color: consultanos.")
     if fotos and not reales:
         puntos.append(AVISO_ILUSTRATIVAS)
 
@@ -189,14 +328,24 @@ def armar(args, config: dict) -> dict:
         corta = textos["descripcion_corta"]
         parrafos = [p.strip() for p in str(textos.get("descripcion") or "").split("\n\n") if p.strip()]
     else:
-        corta = f"{args.nombre} impreso en 3D en {material or 'plástico'}" + (f" {args.color.lower()}" if args.color else "")
+        corta = f"{args.nombre} impreso en 3D en {material or 'plástico'}" + (
+            f" {args.color.lower()}" if args.color and not colores else "")
         corta += f". {args.uso.rstrip('.')}." if args.uso else "."
         parrafos = [f"{args.uso.rstrip('.')}."] if args.uso else []
     descripcion_html = (
         "".join(f"<p>{html.escape(p)}</p>\n" for p in parrafos)
         + "<ul>\n" + "".join(f"<li>{html.escape(p)}</li>\n" for p in puntos) + "</ul>\n"
-        + f"<p><small>{html.escape(AVISO_3D)}</small></p>\n"
     )
+    if reglas == "printaia":
+        descripcion_html = f"<p><!--seo-claude--></p>\n<h2>{html.escape(args.nombre)}</h2>\n" + descripcion_html
+        palabras = contar_palabras(descripcion_html)
+        menos, mas = PRINTAIA["palabras"]
+        if not menos <= palabras <= mas:
+            avisos.append(f"La descripción tiene {palabras} palabras (printaia pide de {menos} a {mas}): "
+                          + ("sumá texto de venta (para qué sirve, qué incluye, colores)." if palabras < menos
+                             else "acortala."))
+    else:
+        descripcion_html += f"<p><small>{html.escape(AVISO_3D)}</small></p>\n"
     titulo_ml = (textos or {}).get("titulo") or comun.una_linea(
         f"{args.nombre} impreso en 3D" + (f" {material}" if material else ""), 60)
     peso_kg = ((gramos or 0) + (tienda.get("peso_embalaje_g") or 0)) / 1000 if gramos else None
@@ -205,31 +354,67 @@ def armar(args, config: dict) -> dict:
         raise SystemExit(f"El SKU «{sku}» tiene {len(sku)} caracteres: Google acepta hasta {SKU_MAX}.")
     etiquetas = [e.strip() for e in (args.etiquetas or "").split(",") if e.strip()]
     if material and material not in etiquetas:
-        etiquetas.append(material)
+        etiquetas.insert(0 if reglas == "printaia" else len(etiquetas), material)   # printaia: siempre queda
+    max_etiquetas = PRINTAIA["etiquetas"][1] if reglas == "printaia" else 10
     for clave in (textos or {}).get("palabras_clave") or []:
-        if len(etiquetas) < 10 and comun.plano(clave) not in {comun.plano(x) for x in etiquetas}:
+        if len(etiquetas) < max_etiquetas and comun.plano(clave) not in {comun.plano(x) for x in etiquetas}:
             etiquetas.append(clave)
+    categorias = [c.strip() for c in (args.categoria or "").split(",") if c.strip()]
+    seo = None
+    meta_data = []
+    if reglas == "printaia":
+        etiquetas = etiquetas[:max_etiquetas]
+        if len(etiquetas) < PRINTAIA["etiquetas"][0]:
+            avisos.append(f"Tiene {len(etiquetas)} etiquetas: printaia pide de {PRINTAIA['etiquetas'][0]} a "
+                          f"{max_etiquetas} (pasalas con --etiquetas).")
+        propias = [c for c in categorias if comun.plano(c.split("›")[-1]) != comun.plano(PRINTAIA["categoria_extra"])]
+        if len(propias) > PRINTAIA["max_categorias"]:
+            raise SystemExit(f"printaia lleva 1 o 2 categorías (más «{PRINTAIA['categoria_extra']}» si sirve para "
+                             f"regalar), y pediste {len(propias)}: {', '.join(propias)}.")
+        if not propias:
+            avisos.append("No tiene categoría: printaia lleva 1 o 2 de las que ya existen.")
+        frase = getattr(args, "frase_seo", None) or (textos or {}).get("frase_seo") or args.uso or (
+            re.split(r"(?<=\.)\s", corta)[0] if corta else None)
+        meta_data, seo, aviso_seo = seo_printaia(args.nombre, frase)
+        avisos += aviso_seo
 
+    if reglas == "printaia" and not peso_kg:
+        avisos.append("Falta el peso: Andreani y Zipnova cotizan el envío con el peso y las medidas.")
+    if reglas == "printaia" and not medidas:
+        avisos.append("Faltan las medidas: Andreani y Zipnova cotizan el envío con el peso y las medidas.")
+    dimensiones = {"length": f"{medidas[0] / 10:.1f}", "width": f"{medidas[1] / 10:.1f}",
+                   "height": f"{medidas[2] / 10:.1f}"} if medidas else {}
     producto = {
         "name": args.nombre,
-        "type": "simple",
+        "type": "variable" if colores else "simple",
         "status": "draft",
         "sku": sku,
         "regular_price": f"{precio_final:.0f}" if precio_final else "",
         "short_description": corta,
         "description": descripcion_html,
-        "categories": [{"name": c.strip()} for c in (args.categoria or "").split(",") if c.strip()],
+        "categories": [{"name": c} for c in categorias],
         "tags": [{"name": e} for e in etiquetas],
         "weight": f"{peso_kg:.3f}" if peso_kg else "",
-        "dimensions": {"length": f"{medidas[0] / 10:.1f}", "width": f"{medidas[1] / 10:.1f}",
-                       "height": f"{medidas[2] / 10:.1f}"} if medidas else {},
+        "dimensions": dimensiones,
         "manage_stock": False,
         "images": [],
     }
+    if meta_data:
+        producto["meta_data"] = meta_data
+    if colores:
+        producto["attributes"] = [{"name": "Color", "options": colores, "variation": True, "visible": True}]
+        producto["variations"] = [{
+            "sku": f"{sku}-{sufijo_variacion(c, sku)}", "regular_price": producto["regular_price"],
+            "weight": producto["weight"], "dimensions": dimensiones,
+            "attributes": [{"name": "Color", "option": c}]} for c in colores]
+        if len({v["sku"] for v in producto["variations"]}) < len(colores):
+            raise SystemExit("Dos colores dan el mismo SKU de variación: usá nombres de color distintos.")
     return {"producto": producto, "precio": precio, "puntos": puntos, "material": material, "sku": sku,
             "precio_fijo": args.precio is not None, "parrafos": parrafos, "titulo_ml": titulo_ml,
             "textos": textos, "fotos": fotos, "fotos_reales": reales, "medidas_mm": medidas, "gramos": gramos,
-            "color": args.color, "categoria": args.categoria, "carpeta": getattr(args, "carpeta", None),
+            "color": color_texto, "colores": colores, "categoria": args.categoria,
+            "carpeta": getattr(args, "carpeta", None), "reglas": reglas, "seo": seo, "avisos": avisos,
+            "aviso_3d": "" if reglas == "printaia" else AVISO_3D,
             "tienda": {"url": tienda.get("url"), "plataforma": tienda.get("plataforma"),
                        "demora_dias": tienda.get("demora_dias")}}
 
@@ -249,18 +434,35 @@ def escribir(resultado: dict, salida: Path) -> list[Path]:
 def escribir_csv(p: dict, salida: Path) -> Path:
     """El CSV para importar en WooCommerce a mano (Productos → Importar): solo si se pide con --csv."""
     ruta = salida / "producto_woocommerce.csv"
-    columnas = ["Type", "SKU", "Name", "Published", "Is featured?", "Visibility in catalog", "Short description",
-                "Description", "Tax status", "In stock?", "Weight (kg)", "Length (cm)", "Width (cm)",
-                "Height (cm)", "Regular price", "Categories", "Tags", "Images"]
+    meta = [m for m in p.get("meta_data") or [] if isinstance(m, dict) and m.get("key")]
+    variable = p.get("type") == "variable"
+    columnas = ["Type", "SKU", "Parent", "Name", "Published", "Is featured?", "Visibility in catalog",
+                "Short description", "Description", "Tax status", "In stock?", "Weight (kg)", "Length (cm)",
+                "Width (cm)", "Height (cm)", "Regular price", "Categories", "Tags", "Images"]
+    if variable:
+        columnas += ["Attribute 1 name", "Attribute 1 value(s)", "Attribute 1 visible", "Attribute 1 global"]
+    columnas += [f"Meta: {m['key']}" for m in meta]
     dim = p.get("dimensions") or {}
-    fila = ["simple", p["sku"], p["name"], "-1", "0", "visible", p["short_description"], p["description"],
-            "taxable", "1", p.get("weight", ""), dim.get("length", ""), dim.get("width", ""),
-            dim.get("height", ""), p.get("regular_price", ""), ", ".join(c["name"] for c in p["categories"]),
-            ", ".join(t["name"] for t in p["tags"]), ""]
+    fila = ["variable" if variable else "simple", p["sku"], "", p["name"], "-1", "0", "visible",
+            p["short_description"], p["description"], "taxable", "1", p.get("weight", ""), dim.get("length", ""),
+            dim.get("width", ""), dim.get("height", ""), "" if variable else p.get("regular_price", ""),
+            ", ".join(c["name"] for c in p["categories"]), ", ".join(t["name"] for t in p["tags"]), ""]
+    filas = [fila]
+    if variable:
+        atributo = (p.get("attributes") or [{}])[0]
+        fila += [atributo.get("name", ""), ", ".join(atributo.get("options") or []), "1", "0"]
+        for v in p.get("variations") or []:
+            vdim = v.get("dimensions") or {}
+            opcion = (v.get("attributes") or [{}])[0].get("option", "")
+            filas.append(["variation", v["sku"], p["sku"], f"{p['name']} - {opcion}", "1", "0", "visible", "", "",
+                          "taxable", "1", v.get("weight", ""), vdim.get("length", ""), vdim.get("width", ""),
+                          vdim.get("height", ""), v.get("regular_price", ""), "", "", "",
+                          atributo.get("name", ""), opcion, "", "0"] + [""] * len(meta))
+    fila += [str(m.get("value", "")) for m in meta]
     with open(ruta, "w", newline="", encoding="utf-8") as f:
         escritor = csv.writer(f)
         escritor.writerow(columnas)
-        escritor.writerow(fila)
+        escritor.writerows(filas)
     return ruta
 
 
@@ -282,8 +484,17 @@ def _escribir_ficha_y_vista(resultado: dict, salida: Path, p: dict, pr: dict) ->
         *[x for par in resultado.get("parrafos") or [] for x in (par, "")],
         *[f"- {x}" for x in resultado["puntos"]],
         "",
-        f"_{AVISO_3D}_",
-        "",
+        *([f"_{resultado['aviso_3d']}_", ""] if resultado.get("aviso_3d") else []),
+        *([f"**Reglas de la tienda:** {resultado['reglas']} (el sitio agrega solo material y cuidados y las "
+           "preguntas frecuentes)", ""] if resultado.get("reglas") else []),
+        *([f"**SEO (Rank Math):** palabra clave «{resultado['seo']['palabra_clave']}» · título «"
+           f"{resultado['seo']['titulo']}» ({len(resultado['seo']['titulo'])} caracteres) · meta descripción «"
+           f"{resultado['seo']['descripcion']}» ({len(resultado['seo']['descripcion'])} caracteres)", ""]
+          if resultado.get("seo") else []),
+        *([f"**Variaciones:** " + ", ".join(f"{v['attributes'][0]['option']} ({v['sku']})"
+                                            for v in p.get("variations") or []), ""]
+          if p.get("type") == "variable" else []),
+        *([f"**Revisar:** {a}" for a in resultado.get("avisos") or []] + ([""] if resultado.get("avisos") else [])),
         "## Cálculo del precio",
         "",
         f"- Material: {pr['material']} {pr['moneda']}",
@@ -321,9 +532,9 @@ def _escribir_ficha_y_vista(resultado: dict, salida: Path, p: dict, pr: dict) ->
 
     # Lo que necesita la vista previa (vista_publicacion.py): la página como en la tienda y lo que hay que revisar.
     publicacion = {"version": 1, "producto": p, "precio": pr, "puntos": resultado["puntos"],
-                   "aviso_3d": AVISO_3D, **{k: resultado.get(k) for k in (
+                   "aviso_3d": resultado.get("aviso_3d", AVISO_3D), **{k: resultado.get(k) for k in (
                        "parrafos", "titulo_ml", "textos", "fotos", "fotos_reales", "medidas_mm", "gramos", "color",
-                       "categoria", "carpeta", "tienda", "material")}}
+                       "colores", "categoria", "carpeta", "tienda", "material", "reglas", "seo", "avisos")}}
     ruta = salida / "publicacion.json"
     ruta.write_text(json.dumps(publicacion, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     archivos.append(ruta)
@@ -441,6 +652,10 @@ def main(argv=None) -> None:
     ap.add_argument("--nombre")
     ap.add_argument("--material")
     ap.add_argument("--color")
+    ap.add_argument("--colores", help="dos o más colores separados por coma: producto variable con el atributo Color")
+    ap.add_argument("--reglas", choices=[*REGLAS, "ninguna"],
+                    help="reglas propias de la tienda (si no, salen de config.json o de la dirección de la tienda)")
+    ap.add_argument("--frase-seo", help="con las reglas de printaia, la frase del medio de la meta descripción")
     ap.add_argument("--uso", help="para qué sirve, en una frase")
     ap.add_argument("--categoria", help="la categoría de la tienda (varias, separadas por coma). Con el conector de la tienda, el nombre exacto de una que ya exista (categorias_tienda), o «Padre › Hija»")
     ap.add_argument("--etiquetas", help="separadas por coma")
@@ -482,6 +697,10 @@ def main(argv=None) -> None:
                   f"{' sin IVA' if canal.get('iva_venta') else ''})")
     if pr["faltan_datos"]:
         print(f"Faltan datos: {', '.join(pr['faltan_datos'])}")
+    if r.get("reglas"):
+        print(f"Reglas de la tienda: {r['reglas']}.")
+    for aviso in r.get("avisos") or []:
+        print(f"Revisar: {aviso}")
 
 
 if __name__ == "__main__":
