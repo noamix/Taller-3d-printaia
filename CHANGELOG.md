@@ -1,5 +1,18 @@
 # Cambios
 
+## 0.1.47 (03/12/2026)
+
+**Productos con colores, SEO de Rank Math y reglas propias de cada tienda.** Mejoras de la publicación hechas con Claude; las reglas de una tienda en particular quedan en la configuración de su dueño, no en el plugin.
+
+- **Sin el aviso del marketplace:** `plugin.json` declara a qué sitios se conecta el plugin en `network.hosts` (GitHub, OrcaSlicer, PyPI, Gemini y Hunyuan 3D). La tienda de cada usuario no va ahí: la conecta el conector local con la dirección que guarda el usuario.
+- **Reglas de la tienda** (`tienda.reglas` en `config.json`, todas opcionales; `references/configuracion.md`): lo que el sitio agrega solo y no se repite (los cuidados del material, «Se puede hacer a medida», el aviso de la impresión 3D), una marca y un título al empezar la descripción, su largo en palabras, cuántas categorías (con una extra que no cuenta) y cuántas etiquetas (el material primero), fotos reales cuadradas con fondo blanco, sin la toma con fondo de color, aviso si faltan el peso o las medidas, y el SEO de Rank Math con las plantillas de la tienda (palabra clave, título y meta descripción). `--reglas ninguna` las apaga; sin `tienda.reglas`, nada cambia.
+- **Productos con colores:** `--colores "Negro,Blanco"` arma un producto variable con el atributo Color y una variación por color (SKU del producto más `-COLOR`, sin pasar de 50 caracteres). El CSV de WooCommerce sale con las filas de las variaciones y las columnas `Meta:` del SEO.
+- **Conector `taller3d-tienda` 0.4.0:** carga productos variables (crea, actualiza y borra solo las variaciones del taller; las demás no las toca y lo avisa) y el SEO de Rank Math. De `meta_data` acepta las claves de Rank Math y los campos propios que la tienda declare en `tienda.reglas.meta_extra` (hasta 5, sin «_» adelante); el resto lo ignora. Sigue cargando todo como borrador.
+- `textos_ia.py prompt --descripcion-larga` pide de 3 a 5 párrafos (200 a 320 palabras, sin hablar del material) y `frase_seo`, que pasa por la misma revisión.
+- La vista previa muestra las reglas de la tienda, el SEO, los colores y lo que hay que revisar. La skill `publicar` lo explica.
+- 3 pruebas nuevas (136 en total, 1 se saltea).
+- **Para tenerlo:** además de actualizar el plugin, el conector nuevo tiene que quedar en `~/.local/share/taller-3d/tienda_mcp.py` (con el instalador de nuevo, o `install -m 0644 "<carpeta del plugin>/instalador/tienda_mcp.py" ~/.local/share/taller-3d/tienda_mcp.py`), y después hay que reiniciar la app de Claude.
+
 ## 0.1.46 (03/12/2026)
 
 **La versión, igual en todos lados.** En la revisión del 03/12 (pedido de Leo: «revisá el plugin en git») apareció que entre la 0.1.40 y la 0.1.45 solo se subía el número en `plugin.json` y `marketplace.json`: `instalar.sh` y `comun.py` seguían en 0.1.42, y `instalar.ps1`, `DISCLAIMER.md` y el ejemplo de `references/configuracion.md` en 0.1.39. Al instalar, la configuración anotaba como aceptada una versión vieja.
@@ -27,7 +40,7 @@
 
 ## 0.1.43 (29/11/2026)
 
-**SKU de hasta 50 caracteres, como pide Google.** Search Console avisó que en printaia.com.ar «la longitud de cadena del campo "sku" no es válida»: 16 SKU tenían entre 51 y 57 caracteres (`P3D-AAAAMMDD-` más hasta 40 letras del nombre, y el sufijo de la variante).
+**SKU de hasta 50 caracteres, como pide Google.** Search Console avisó en una tienda real «la longitud de cadena del campo "sku" no es válida»: 16 SKU tenían entre 51 y 57 caracteres (`P3D-AAAAMMDD-` más hasta 40 letras del nombre, y el sufijo de la variante).
 
 - `producto_tienda.py` arma el SKU nuevo como `P3D-AAMMDD-<nombre>` con 32 caracteres como máximo (`sku_nuevo`), así queda lugar para el sufijo de una variante aunque combine dos atributos (`-MEDIANO-NARANJA`). Un `--sku` de más de 50 caracteres ahora se rechaza.
 - La skill `publicar` lo explica: el SKU de una variante es el del producto más `-SUFIJO`, y entre los dos no pasan de 50.
@@ -53,7 +66,7 @@
 - **`catalogo.py estados-tienda`:** anota en el panel lo que dijo la tienda. Publicada o borrador se anota sola (con el enlace a la página del producto, o al administrador si es borrador); en la papelera o borrado no se toca: se pregunta y, con el OK, `--sacar <carpeta>` la deja en vista previa, sin número, y la pieza vuelve a su paso sin la tienda. Si no cambió nada, no escribe.
 - **Cuándo:** al empezar cada conversación con el taller (si hay conector y piezas en la tienda) y antes de rehacer el panel. Si algo cambió, Claude rehace el panel y lo dice en una línea. Las skills `impresion-3d`, `panel` y `publicar`, `MANUAL.md`, `TIENDA-WOOCOMMERCE.md` (con una sección nueva, «Actualizar el conector») y `SECURITY.md` lo explican.
 - La línea de `catalogo.py agregar` dice «En la tienda (publicada)» cuando lo está (antes decía siempre «borrador»).
-- **Probado con la tienda real:** el 26/11, en printaia.com.ar, la consulta de la tienda (todos juntos con `include`, `status=any` y solo los campos necesarios) devolvió los 4 productos del panel publicados, y un número que no existe dio 404, que el conector toma como borrado. Con eso el panel anotó publicado el esquinero de volutas (publicado a las 05:23).
+- **Probado con la tienda real:** el 26/11, en una tienda WooCommerce real, la consulta de la tienda (todos juntos con `include`, `status=any` y solo los campos necesarios) devolvió los 4 productos del panel publicados, y un número que no existe dio 404, que el conector toma como borrado. Con eso el panel anotó publicado el esquinero de volutas (publicado a las 05:23).
 - 1 prueba nueva (126 en total, 1 se saltea): estados desde el panel y por número, papelera y borrado, enlaces de otro sitio, datos malos, que no cambia nada en la tienda, y `estados-tienda` (anota, no reescribe sin cambios, pregunta y saca con `--sacar`).
 - **Para tenerlo:** el conector nuevo queda en `taller-3d/instalador/tienda_mcp.py` de tu carpeta de trabajo; instalalo con el comando de «Actualizar el conector» (`TIENDA-WOOCOMMERCE.md`) y reiniciá la app de Claude.
 
@@ -101,7 +114,7 @@
 - **macOS:** instalación a mano en la guía (copiar el conector, `configurar` y la entrada para la app).
 - **`/instalar`:** sección nueva «Conectar la tienda WooCommerce»: revisar la tienda sin contraseña (con `WebFetch` o el navegador), darle al usuario los pasos de la guía, nunca pedir ni aceptar la contraseña en el chat (si la pega, que la revoque y cree otra), y al volver comprobar con `estado_tienda` y declarar el conector en el panel. El instalador que se deja en la PC lleva también `TIENDA-WOOCOMMERCE.md`.
 - Los mensajes del conector dicen cómo volver a conectar la tienda según el sistema (en Windows, `conectar-tienda.bat`). «Ojo: En tu tienda…» pasó a «Ojo: en tu tienda…».
-- **Probado con una tienda real:** el 23/11, en printaia.com.ar (WordPress 7.1.5 y WooCommerce), la 0.1.35 cargó el kit de escuadras como borrador con sus 4 fotos; desde afuera, sin sesión, no se veía.
+- **Probado con una tienda real:** el 23/11, en una tienda real (WordPress 7.1.5 y WooCommerce), la 0.1.35 cargó el kit de escuadras como borrador con sus 4 fotos; desde afuera, sin sesión, no se veía.
 - 6 pruebas nuevas (121 en total, 1 se saltea): la revisión sin contraseña con una tienda de mentira (bien, sin WooCommerce, sin contraseñas de aplicación, API cerrada a visitantes, 404, otra cosa, redirección, http), `configurar` que no pide la contraseña si la tienda no sirve, los mensajes por sistema, el instalador de Windows y la guía.
 
 ## 0.1.35 (22/11/2026)

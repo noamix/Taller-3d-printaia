@@ -6,7 +6,7 @@ Vive en la PC del usuario, dentro de la carpeta de trabajo. El plugin no guarda 
 {
   "version": 1,
   "carpeta_trabajo": "/home/usuario/Documentos/Taller 3D",
-  "aceptacion": {"fecha": "2026-11-21T10:00:00-03:00", "version_plugin": "0.1.46", "texto": "ACEPTO", "medio": "instalar.sh"},
+  "aceptacion": {"fecha": "2026-11-21T10:00:00-03:00", "version_plugin": "0.1.47", "texto": "ACEPTO", "medio": "instalar.sh"},
   "orca": {"version": "2.5.1", "ejecutable": "/home/usuario/Aplicaciones/OrcaSlicer_Linux_AppImage_Ubuntu2404_V2.5.1.AppImage",
            "origen": "oficial", "carpeta_usuario": "/home/usuario/.config/OrcaSlicer/user/default"},
   "impresora_por_defecto": "marca-modelo",
@@ -58,6 +58,24 @@ Vive en la PC del usuario, dentro de la carpeta de trabajo. El plugin no guarda 
 - `costos.fallas_pct` y `costos.mano_de_obra`: el porcentaje de impresiones que salen mal y lo que vale tu hora.
 - `costos.consumo_w` (de antes de la 0.1.14): consumo general si una impresora no tiene el suyo.
 - `tienda.plataforma`: `woocommerce`, `tiendanube`, `shopify`, `mercadolibre`, `otra` o null.
+- `tienda.reglas` (opcional): las reglas propias de la tienda del usuario para `/publicar`, cuando su sitio tiene una plantilla que agrega contenido solo o pide un formato. Van acá, en la configuración del usuario, nunca en el plugin. `"ninguna"` o sin la clave: la ficha de siempre. Todas las claves son opcionales:
+  ```json
+  "reglas": {
+    "nombre": "mi tienda",
+    "marca_inicio": "seo",
+    "titulo_en_descripcion": true,
+    "sin": ["cuidados", "a_medida", "aviso_3d"],
+    "palabras": [250, 400],
+    "categorias_max": 2, "categoria_extra": "Regalos",
+    "etiquetas": [5, 8],
+    "fotos_px": 1200, "sin_toma_tienda": true,
+    "pide_peso_y_medidas": true,
+    "seo": {"titulos": ["{nombre} - Impresión 3D | Mi tienda", "{nombre} | Mi tienda"], "titulo_max": 60,
+            "meta": "{nombre}. {frase}. Envíos a todo el país.", "meta_largo": [135, 160]},
+    "meta_extra": ["mi_campo"]
+  }
+  ```
+  `nombre`: cómo se la nombra en los avisos. `marca_inicio`: la descripción empieza con `<p><!--marca--></p>` (una palabra). `titulo_en_descripcion`: después, un H2 con el nombre. `sin`: lo que el sitio agrega solo y no se repite (los cuidados del material, «Se puede hacer a medida», el aviso de la impresión 3D). `palabras`: largo de la descripción entera. `categorias_max` y `categoria_extra` (que no cuenta). `etiquetas`: mínimo y máximo, con el material primero. `fotos_px`: las fotos reales, cuadradas de ese lado con fondo blanco. `sin_toma_tienda`: no subir la foto renderizada con fondo de color. `pide_peso_y_medidas`: avisar si faltan. `seo`: SEO de Rank Math; el título es el primero de `titulos` que entra en `titulo_max`, y la meta descripción sale de `meta` con `{frase}` (de los textos, `--frase-seo` o el uso). `meta_extra`: campos propios del sitio que el conector de la tienda puede escribir (hasta 5, en minúscula, sin `_` adelante).
 - `tienda.margen_precio_pct`: el margen habitual sobre el precio. El `margen_pct` de antes era un recargo sobre el costo: `costos.py` lo convierte y avisa.
 - `tienda.canales`: comisión, cuotas, IVA sobre la comisión y cargo fijo de cada canal de venta (`references/costos.md`).
 - `tienda.costo_hora_maquina` (de antes de la 0.1.14): se usa solo si la impresora no tiene precio.

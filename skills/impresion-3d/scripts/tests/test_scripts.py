@@ -667,6 +667,21 @@ class TestTienda(unittest.TestCase):
                 ruta = u.path.removeprefix("/wp-json")
                 datos = json.loads(cuerpo) if cuerpo and "json" in (self.headers.get("Content-Type") or "") else {}
                 m = re.fullmatch(r"/wc/v3/products/(\d+)", ruta)
+                mv = re.fullmatch(r"/wc/v3/products/(\d+)/variations(/batch)?", ruta)
+                if mv and int(mv.group(1)) in e["productos"]:
+                    variaciones = e["productos"][int(mv.group(1))].setdefault("_variaciones", {})
+                    if metodo == "POST" and mv.group(2):
+                        e.setdefault("lotes", []).append(datos)
+                        for v in datos.get("create", []):
+                            vid = 700 + len(e.setdefault("vids", []))
+                            e["vids"].append(vid)
+                            variaciones[vid] = {**v, "id": vid}
+                        for v in datos.get("update", []):
+                            variaciones[v["id"]].update(v)
+                        for vid in datos.get("delete", []):
+                            variaciones.pop(vid, None)
+                        return self.responder(200, {"create": [], "update": [], "delete": []})
+                    return self.responder(200, list(variaciones.values()))
                 if ruta == "/wp/v2/users/me":
                     return self.responder(200, {"name": "Leo"})
                 if ruta == "/wc/v3/products" and metodo == "GET":
@@ -792,6 +807,65 @@ class TestTienda(unittest.TestCase):
         self.assertEqual((publicado["cargado"], publicado["accion"]), (False, "ya_publicado"))
         self.assertEqual(self.e["productos"][salida["id"]]["regular_price"], "9100")
 
+    def test_variable_con_colores_y_seo(self):
+        """0.1.46: producto variable (una variación por color) y el SEO de Rank Math en meta_data."""
+        base = "P3D-20261122-kit"
+        self.pub["producto"].update({
+            "type": "variable",
+            "attributes": [{"name": "Color", "options": ["Negro", "Blanco"], "variation": True, "visible": True}],
+            "variations": [{"sku": f"{base}-NEGRO", "regular_price": "8700", "weight": "0.127",
+                            "attributes": [{"name": "Color", "option": "Negro"}]},
+                           {"sku": f"{base}-BLANCO", "regular_price": "8700", "weight": "0.127",
+                            "attributes": [{"name": "Color", "option": "Blanco"}]}],
+            "meta_data": [{"key": "rank_math_focus_keyword", "value": "kit de escuadras"},
+                          {"key": "rank_math_title", "value": "Kit de escuadras - Impresión 3D | Ejemplo"},
+                          {"key": "_otra_cosa", "value": "no va"}]})
+        self.escribir_pub()
+        srv = self.tm.Servidor(self.entorno)
+        salida, error = srv.cargar({"carpeta": "impresiones/2026-11-22_kit"})
+        self.assertFalse(error, salida)
+        p = self.e["productos"][salida["id"]]
+        self.assertEqual((p["type"], p["status"]), ("variable", "draft"))
+        self.assertNotIn("regular_price", p)                              # el precio va en cada variación
+        self.assertEqual(p["attributes"][0]["options"], ["Negro", "Blanco"])
+        self.assertEqual([m["key"] for m in p["meta_data"]], ["rank_math_focus_keyword", "rank_math_title"])
+        variaciones = sorted(v["sku"] for v in p["_variaciones"].values())
+        self.assertEqual(variaciones, [f"{base}-BLANCO", f"{base}-NEGRO"])
+        self.assertNotIn("variaci", " ".join(salida["avisos"]))
+        # Otra vez, sin el blanco, con otro precio y con una variación que no armó el taller: se actualiza la negra,
+        # se borra la blanca y la ajena queda.
+        p["_variaciones"][999] = {"id": 999, "sku": "OTRA", "regular_price": "1"}
+        self.pub["producto"]["variations"] = [{**self.pub["producto"]["variations"][0], "regular_price": "9000"}]
+        self.pub["producto"]["attributes"][0]["options"] = ["Negro"]
+        self.escribir_pub()
+        srv.recientes.clear()
+        otra, error = srv.cargar({"carpeta": "impresiones/2026-11-22_kit"})
+        self.assertFalse(error, otra)
+        quedaron = {v["sku"]: v for v in p["_variaciones"].values()}
+        self.assertEqual(sorted(quedaron), ["OTRA", f"{base}-NEGRO"])
+        self.assertEqual(quedaron[f"{base}-NEGRO"]["regular_price"], "9000")
+        self.assertIn("no armó el taller", " ".join(otra["avisos"]))
+        # Un campo propio de la tienda va solo si su config.json lo declara (tienda.reglas.meta_extra); uno interno
+        # de WooCommerce («_…») no, aunque lo declare.
+        self.pub["producto"]["meta_data"] = [{"key": "mi_campo", "value": 1}, {"key": "_price", "value": "1"}]
+        self.assertEqual(self.tm.armar_producto(self.pub)[0].get("meta_data"), None)
+        (self.trabajo / "taller-3d").mkdir(exist_ok=True)
+        (self.trabajo / "taller-3d" / "config.json").write_text(json.dumps(
+            {"tienda": {"reglas": {"meta_extra": ["mi_campo", "_price"]}}}), encoding="utf-8")
+        extra = self.tm.meta_extra_de(str(self.trabajo))
+        self.assertEqual(extra, {"mi_campo": 200})
+        self.assertEqual(self.tm.armar_producto(self.pub, extra)[0]["meta_data"], [{"key": "mi_campo", "value": "1"}])
+        # Lo que no se acepta.
+        for cambio, texto in (({"variations": []}, "no trae variaciones"),
+                              ({"attributes": []}, "al menos un atributo"),
+                              ({"type": "grouped"}, "simples o variables")):
+            pub = json.loads(json.dumps(self.pub))
+            pub["producto"].update(cambio)
+            with self.assertRaises(self.tm.Rechazo) as error:
+                self.tm.armar_producto(pub)
+                self.tm.armar_variaciones(pub)
+            self.assertIn(texto, str(error.exception))
+
     def test_rechazos(self):
         import os
         srv = self.tm.Servidor(self.entorno)
@@ -819,7 +893,7 @@ class TestTienda(unittest.TestCase):
         self.assertIn("redirección", redirige["mensaje"])
         self.assertEqual(self.e["productos"], {})
         with self.assertRaises(self.tm.Rechazo):
-            self.tm.validar_url("http://printaia.com.ar")                # sin https, solo en esta PC (pruebas)
+            self.tm.validar_url("http://ejemplo.com.ar")                # sin https, solo en esta PC (pruebas)
 
     def test_protocolo_mcp(self):
         srv = self.tm.Servidor(self.entorno)
@@ -1081,7 +1155,7 @@ class TestTienda(unittest.TestCase):
         misma = self.tm.revisar_tienda(self.base)
         self.assertNotIn("sugerida", misma)
         self.assertIn("Enlaces permanentes", faltas(misma))
-        self.assertFalse(self.tm.revisar_tienda("http://printaia.com.ar")["sirve"])       # sin https
+        self.assertFalse(self.tm.revisar_tienda("http://ejemplo.com.ar")["sirve"])       # sin https
         self.assertFalse(self.tm.revisar_tienda("")["sirve"])
 
     def test_configurar_revisa_antes_de_pedir_la_contrasena(self):
@@ -1413,7 +1487,7 @@ class TestPublicacion(unittest.TestCase):
         self.assertEqual(textos_ia.limpiar(self.BIEN)["palabras_clave"], ["soporte router", "PETG"])
         mal = {"titulo": "SOPORTE para router IRROMPIBLE ¡Oferta! con envío gratis a todo el país ya mismo",
                "descripcion_corta": "Apto para alimentos y lavavajillas.",
-               "descripcion": "Mide 25 cm y pesa 80 g. Escribinos al 3815551234 o a www.printaia.com.ar. Lo escribió Gemini.",
+               "descripcion": "Mide 25 cm y pesa 80 g. Escribinos al 3815551234 o a www.ejemplo.com.ar. Lo escribió Gemini.",
                "palabras_clave": ["regalo para chicos"]}
         problemas = " | ".join(textos_ia.revisar(mal, self.DATOS))
         for parte in ("caracteres", "alimentos", "lavavajillas", "duración absoluta", "contacto", "menciona la IA",
@@ -1461,6 +1535,126 @@ class TestPublicacion(unittest.TestCase):
             self.assertEqual(no.returncode, 1)
             self.assertIn("microondas", no.stdout)
             self.assertFalse((d / "no.json").exists())
+
+    REGLAS = {"nombre": "la tienda de ejemplo", "marca_inicio": "seo-ejemplo", "titulo_en_descripcion": True,
+              "sin": ["cuidados", "a_medida", "aviso_3d"], "palabras": [250, 400], "categorias_max": 2,
+              "categoria_extra": "Regalos", "etiquetas": [5, 8], "fotos_px": 1200, "sin_toma_tienda": True,
+              "pide_peso_y_medidas": True,
+              "seo": {"titulos": ["{nombre} - Impresión 3D | Ejemplo", "{nombre} | Ejemplo"], "titulo_max": 60,
+                      "meta": "{nombre}. {frase}. Envíos a todo el país.", "meta_largo": [135, 160]}}
+
+    def test_reglas_de_la_tienda(self):
+        """0.1.47: las reglas propias de una tienda salen de su config.json (tienda.reglas), nunca del plugin."""
+        import producto_tienda
+        from PIL import Image
+        reglas = producto_tienda.reglas_de_tienda({"tienda": {"reglas": self.REGLAS}})
+        self.assertEqual((reglas["nombre"], reglas["palabras"], reglas["sin"]),
+                         ("la tienda de ejemplo", (250, 400), {"cuidados", "a_medida", "aviso_3d"}))
+        for config in ({}, {"tienda": {"url": "https://ejemplo.com.ar"}}, {"tienda": {"reglas": "ninguna"}}):
+            self.assertIsNone(producto_tienda.reglas_de_tienda(config))
+        self.assertIsNone(producto_tienda.reglas_de_tienda({"tienda": {"reglas": self.REGLAS}}, "ninguna"))
+        for malas in ("mi tienda", {"sin": ["todo"]}, {"palabras": [400, 250]}, {"marca_inicio": "<script>"},
+                      {"seo": {"titulos": ["sin nombre"], "meta": "{nombre}"}}, {"meta_extra": ["_price"]}):
+            with self.assertRaises(SystemExit, msg=malas):
+                producto_tienda.reglas_de_tienda({"tienda": {"reglas": malas}})
+        seo = self.REGLAS["seo"]
+        meta, resumen, avisos = producto_tienda.seo_rank_math("Soporte para router (pared)", "Deja el router firme y "
+                                                              "ordenado en la pared del living o la oficina", seo)
+        self.assertEqual(resumen["palabra_clave"], "soporte para router")
+        self.assertEqual(resumen["titulo"], "Soporte para router (pared) - Impresión 3D | Ejemplo")
+        self.assertTrue(resumen["descripcion"].endswith("Envíos a todo el país."))
+        self.assertLessEqual(len(resumen["descripcion"]), 160)
+        self.assertEqual([m["key"] for m in meta], ["rank_math_focus_keyword", "rank_math_title",
+                                                     "rank_math_description"])
+        largo = producto_tienda.seo_rank_math("Organizador de cables para escritorio con tapa y tres divisiones", "x",
+                                              seo)
+        self.assertEqual(largo[1]["titulo"], "Organizador de cables para escritorio con tapa y tres divisiones | Ejemplo")
+        self.assertIn("título SEO", " ".join(largo[2]))
+        self.assertIn("meta descripción", " ".join(largo[2]))
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            producto = d / "producto"
+            producto.mkdir()
+            for nombre in (*FOTOS_POR_DEFECTO, "producto-5-tienda.jpg"):
+                (producto / nombre).write_bytes(b"\xff\xd8\xff")
+            Image.new("RGB", (400, 300), "red").save(d / "real.jpg")
+            (d / "stl.json").write_text(json.dumps({"medidas_mm": [60, 30, 40]}), encoding="utf-8")
+            (d / "gcode.json").write_text(json.dumps({"material": "PETG", "estimaciones": {"gramos": 25.4,
+                                                                                           "segundos": 5400}}),
+                                          encoding="utf-8")
+            tienda = {**TestCostos.CONFIG["tienda"], "url": "https://ejemplo.com.ar", "reglas": self.REGLAS}
+            (d / "config.json").write_text(json.dumps({**TestCostos.CONFIG, "tienda": tienda}), encoding="utf-8")
+            largo = " ".join(["Un párrafo de venta con varias palabras para llegar al largo que pide la tienda."] * 5)
+            (d / "textos.json").write_text(json.dumps({**self.BIEN, "descripcion": "\n\n".join([largo] * 4),
+                                                       "frase_seo": "Deja el router firme y ordenado en la pared "
+                                                                    "del living",
+                                                       "autor": "claude", "revisado": True, "cambios": []},
+                                                      ensure_ascii=False), encoding="utf-8")
+
+            def armar(*extra, codigo=0):
+                r = subprocess.run([sys.executable, str(SCRIPTS / "producto_tienda.py"), "--nombre", "Soporte para router",
+                                    "--material", "PETG", "--uso", "Colgar el router", "--informe-gcode",
+                                    str(d / "gcode.json"), "--informe-stl", str(d / "stl.json"), "--config",
+                                    str(d / "config.json"), "--margen", "40", "--salida", str(producto),
+                                    "--textos", str(d / "textos.json"), *extra], capture_output=True, text=True)
+                self.assertEqual(r.returncode, codigo, r.stderr)
+                return r, (json.loads((producto / "publicacion.json").read_text(encoding="utf-8")) if not codigo
+                           else None)
+            r, pub = armar("--colores", "Negro, Blanco, Azul oscuro", "--categoria", "Oficina, Regalos",
+                           "--etiquetas", "soporte,router,pared,oficina,organizador,cables,escritorio,living",
+                           "--fotos-reales", "../real.jpg", "--csv")
+            woo = pub["producto"]
+            self.assertTrue(woo["description"].startswith("<p><!--seo-ejemplo--></p>\n<h2>Soporte para router</h2>"))
+            for sobra in ("lavavajillas", "consultanos", "líneas de capa"):
+                self.assertNotIn(sobra, woo["description"])
+            self.assertEqual(pub["aviso_3d"], "")
+            self.assertEqual(pub["reglas"], "la tienda de ejemplo")
+            self.assertEqual([m["key"] for m in woo["meta_data"]], ["rank_math_focus_keyword", "rank_math_title",
+                                                                     "rank_math_description"])
+            self.assertIn("firme y ordenado", woo["meta_data"][2]["value"])
+            self.assertEqual(len(woo["tags"]), 8)
+            self.assertEqual(woo["tags"][0], {"name": "PETG"})
+            self.assertEqual(woo["type"], "variable")
+            self.assertEqual([v["sku"].rsplit("-", 2)[-2:] for v in woo["variations"]][2], ["AZUL", "OSCURO"])
+            self.assertTrue(all(len(v["sku"]) <= 50 for v in woo["variations"]))
+            self.assertEqual(woo["attributes"][0]["options"], ["Negro", "Blanco", "Azul oscuro"])
+            self.assertNotIn("producto-5-tienda.jpg", pub["fotos"])
+            self.assertEqual(pub["fotos"][0], "real-1.jpg")
+            with Image.open(producto / "real-1.jpg") as foto:
+                self.assertEqual(foto.size, (1200, 1200))
+                self.assertEqual(foto.getpixel((5, 5)), (255, 255, 255))
+            filas = list(__import__("csv").reader((producto / "producto_woocommerce.csv").open(encoding="utf-8")))
+            self.assertEqual([f[0] for f in filas[1:]], ["variable", "variation", "variation", "variation"])
+            self.assertIn("Meta: rank_math_title", filas[0])
+            self.assertEqual(filas[2][2], woo["sku"])                               # Parent
+            pagina = (producto / "vista-previa.html").read_text(encoding="utf-8")
+            self.assertIn("Rank Math", pagina)
+            self.assertIn("3 colores", pagina)
+            self.assertIn("Reglas de la tienda: la tienda de ejemplo", r.stdout)
+            self.assertIn("los cuidados del material", (producto / "ficha.md").read_text(encoding="utf-8"))
+            # Más de 2 categorías (sin contar Regalos) no va.
+            r, _ = armar("--categoria", "Oficina, Hogar y deco, Herramientas", codigo=1)
+            self.assertIn("hasta 2 categorías", r.stderr)
+            # Con --reglas ninguna vuelve la ficha de siempre.
+            _, pub = armar("--reglas", "ninguna")
+            self.assertNotIn("seo-ejemplo", pub["producto"]["description"])
+            self.assertIn("líneas de capa", pub["producto"]["description"])
+            self.assertNotIn("meta_data", pub["producto"])
+            self.assertIn("producto-5-tienda.jpg", pub["fotos"])
+
+    def test_textos_con_descripcion_larga(self):
+        import textos_ia
+        datos = {**self.DATOS, "descripcion_larga": True}
+        pedido = textos_ia.armar_prompt(datos)
+        self.assertIn("frase_seo", pedido)
+        self.assertIn("entre 200 y 320 palabras", pedido)
+        self.assertNotIn("frase_seo", textos_ia.armar_prompt(self.DATOS))
+        largo = "\n\n".join(["Dejá el router a la vista y ordenado en la pared. " * 8] * 4)
+        bien = {**self.BIEN, "descripcion": largo, "frase_seo": "Deja el router firme en la pared."}
+        self.assertEqual(textos_ia.revisar(bien, datos), [])
+        self.assertIn("caracteres", " ".join(textos_ia.revisar(bien, self.DATOS)))      # sin el pedido, es largo
+        self.assertEqual(textos_ia.limpiar(bien)["frase_seo"], "Deja el router firme en la pared")
+        self.assertIn("envío", " ".join(textos_ia.revisar({**bien, "frase_seo": "Con envío gratis"}, datos)))
 
     def test_ficha_y_vista_previa(self):
         import vista_publicacion

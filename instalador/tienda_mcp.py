@@ -55,7 +55,7 @@ import urllib.parse
 import urllib.request
 
 NOMBRE = "taller3d-tienda"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 INFO = {"name": NOMBRE, "title": "Taller 3D: cargar en la tienda", "version": VERSION}
 VERSIONES_MODERNAS = ("2026-07-28",)
 VERSIONES_LEGADAS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -74,6 +74,15 @@ MAX_CREDENCIALES = 64 * 1024
 MAX_FOTO = 15 * 1024 * 1024
 MAX_FOTOS = 10
 MAX_ETIQUETAS = 10
+MAX_VARIACIONES = 50
+# Los datos extra que la publicación puede traer (meta_data de WooCommerce), con su largo máximo: el SEO de Rank Math.
+# Además, los campos propios que la tienda del usuario declara en su config.json (tienda.reglas.meta_extra, hasta 5,
+# en minúscula y sin «_» adelante, que son los internos de WooCommerce). El resto de meta_data se ignora.
+CLAVES_META = {"rank_math_focus_keyword": 200, "rank_math_title": 200, "rank_math_description": 400}
+CONFIG = os.path.join("taller-3d", "config.json")
+MAX_CONFIG = 1024 * 1024
+LARGO_META_EXTRA = 200
+CLAVE_META_EXTRA = re.compile(r"^[a-z][a-z0-9_]{2,40}$")
 MAX_RESPUESTA = 8 * 1024 * 1024
 REPETIDO_S = 20.0
 TIPOS_FOTO = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
@@ -427,28 +436,139 @@ def _nombres(lista, maximo: int) -> list[str]:
     return salida[:maximo]
 
 
-def armar_producto(pub: dict) -> tuple[dict, list[dict], list[str]]:
-    """(datos del producto para WooCommerce, categorías pedidas, nombres de etiquetas). Siempre borrador."""
-    p = pub["producto"]
-    if p.get("type") not in (None, "", "simple"):
-        raise Rechazo("Solo cargo productos simples.")
-    datos = {
-        "name": _texto(p.get("name"), 200, "el nombre"),
-        "type": "simple",
-        "status": "draft",
-        "sku": _texto(p.get("sku"), 100, "el SKU"),
-        "regular_price": _numero(p.get("regular_price"), "el precio"),
-        "description": _texto(p.get("description"), 100_000, "la descripción", obligatorio=False),
-        "short_description": _texto(p.get("short_description"), 5_000, "la descripción corta", obligatorio=False),
-        "manage_stock": bool(p.get("manage_stock") or False),
-    }
+def _peso_y_medidas(p: dict, datos: dict) -> None:
     if p.get("weight") not in (None, ""):
         datos["weight"] = _numero(p.get("weight"), "el peso")
     medidas = p.get("dimensions") if isinstance(p.get("dimensions"), dict) else {}
     if medidas:
         datos["dimensions"] = {k: _numero(medidas.get(k), f"la medida «{k}»") for k in ("length", "width", "height")
                                if medidas.get(k) not in (None, "")}
+
+
+def meta_extra_de(raiz: str) -> dict:
+    """Los campos propios que la tienda declara en taller-3d/config.json (tienda.reglas.meta_extra): {clave: largo}.
+    Si no hay configuración o no los declara, ninguno."""
+    ruta = os.path.join(raiz, CONFIG)
+    if not os.path.isfile(ruta) or os.path.islink(ruta):
+        return {}
+    try:
+        config = _leer_json(ruta, MAX_CONFIG, "config.json")
+    except Rechazo:
+        return {}
+    reglas = (config.get("tienda") or {}).get("reglas") if isinstance(config, dict) else None
+    lista = reglas.get("meta_extra") if isinstance(reglas, dict) else None
+    if not isinstance(lista, list):
+        return {}
+    return {k: LARGO_META_EXTRA for k in lista[:5] if isinstance(k, str) and CLAVE_META_EXTRA.match(k)
+            and k not in CLAVES_META}
+
+
+def _meta(p: dict, extra: dict | None = None) -> list[dict]:
+    """Los datos extra permitidos (CLAVES_META y los propios de la tienda), como los pide WooCommerce."""
+    permitidas = {**CLAVES_META, **(extra or {})}
+    salida = []
+    for x in _lista(p.get("meta_data")):
+        clave, valor = x.get("key"), x.get("value")
+        if clave in permitidas and isinstance(valor, (str, int)) and not isinstance(valor, bool):
+            valor = str(valor)
+            if _con_control(valor):
+                raise Rechazo(f"El dato «{clave}» tiene caracteres de control.")
+            salida.append({"key": clave, "value": _texto(valor, permitidas[clave], f"el dato «{clave}»")})
+    return salida
+
+
+def _atributos(p: dict) -> list[dict]:
+    """Los atributos de un producto variable (por ejemplo Color), cada uno con sus opciones."""
+    salida = []
+    for a in _lista(p.get("attributes"))[:3]:
+        nombre = _texto(a.get("name"), 100, "el nombre de un atributo")
+        opciones = [o.strip() for o in a.get("options") or [] if isinstance(o, str) and o.strip()
+                    and len(o) <= 100 and not _con_control(o)] if isinstance(a.get("options"), list) else []
+        if not opciones:
+            raise Rechazo(f"El atributo «{nombre}» no tiene opciones.")
+        salida.append({"name": nombre, "options": opciones[:MAX_VARIACIONES], "variation": True, "visible": True})
+    if not salida:
+        raise Rechazo("Un producto variable necesita al menos un atributo (por ejemplo Color).")
+    return salida
+
+
+def armar_variaciones(pub: dict) -> list[dict]:
+    """Las variaciones de un producto variable (vacía si es simple): SKU, precio, peso, medidas y su opción."""
+    p = pub["producto"]
+    if p.get("type") != "variable":
+        return []
+    nombres = {a["name"] for a in _atributos(p)}
+    salida, skus = [], set()
+    for v in _lista(p.get("variations"))[:MAX_VARIACIONES + 1]:
+        datos = {"sku": _texto(v.get("sku"), 100, "el SKU de una variación"),
+                 "regular_price": _numero(v.get("regular_price"), "el precio de una variación"),
+                 "status": "publish", "manage_stock": False}
+        if datos["sku"] in skus:
+            raise Rechazo(f"Hay dos variaciones con el SKU «{datos['sku']}».")
+        skus.add(datos["sku"])
+        _peso_y_medidas(v, datos)
+        opciones = []
+        for o in _lista(v.get("attributes")):
+            if o.get("name") not in nombres:
+                raise Rechazo(f"La variación «{datos['sku']}» usa un atributo que el producto no tiene.")
+            opciones.append({"name": o["name"], "option": _texto(o.get("option"), 100, "la opción de una variación")})
+        if not opciones:
+            raise Rechazo(f"La variación «{datos['sku']}» no dice qué opción es.")
+        datos["attributes"] = opciones
+        salida.append(datos)
+    if not salida:
+        raise Rechazo("El producto variable no trae variaciones.")
+    if len(salida) > MAX_VARIACIONES:
+        raise Rechazo(f"Cargo hasta {MAX_VARIACIONES} variaciones.")
+    return salida
+
+
+def armar_producto(pub: dict, meta_extra: dict | None = None) -> tuple[dict, list[dict], list[str]]:
+    """(datos del producto para WooCommerce, categorías pedidas, nombres de etiquetas). Siempre borrador.
+    Simple o variable: las variaciones de uno variable las arma armar_variaciones."""
+    p = pub["producto"]
+    if p.get("type") not in (None, "", "simple", "variable"):
+        raise Rechazo("Solo cargo productos simples o variables.")
+    variable = p.get("type") == "variable"
+    datos = {
+        "name": _texto(p.get("name"), 200, "el nombre"),
+        "type": "variable" if variable else "simple",
+        "status": "draft",
+        "sku": _texto(p.get("sku"), 100, "el SKU"),
+        "description": _texto(p.get("description"), 100_000, "la descripción", obligatorio=False),
+        "short_description": _texto(p.get("short_description"), 5_000, "la descripción corta", obligatorio=False),
+        "manage_stock": bool(p.get("manage_stock") or False),
+    }
+    if variable:
+        datos["attributes"] = _atributos(p)          # el precio va en cada variación
+    else:
+        datos["regular_price"] = _numero(p.get("regular_price"), "el precio")
+    _peso_y_medidas(p, datos)
+    meta = _meta(p, meta_extra)
+    if meta:
+        datos["meta_data"] = meta
     return datos, _categorias_pedidas(p.get("categories")), _nombres(p.get("tags"), MAX_ETIQUETAS)
+
+
+def sincronizar_variaciones(tienda: "Tienda", pid: int, variaciones: list[dict], sku_base: str,
+                            avisos: list[str]) -> list[dict]:
+    """Deja en el producto variable (un borrador) las variaciones pedidas: actualiza las que ya tienen ese SKU, crea
+    las que faltan y borra las del taller que ya no van (SKU del producto más «-SUFIJO»). Las demás no las toca.
+    Devuelve las variaciones como quedaron."""
+    _, actuales = tienda.pedir("GET", f"/wc/v3/products/{pid}/variations", params={"per_page": 100})
+    por_sku = {v.get("sku"): v for v in _lista(actuales) if isinstance(v.get("id"), int)}
+    pedidas = {v["sku"] for v in variaciones}
+    lote = {"create": [v for v in variaciones if v["sku"] not in por_sku],
+            "update": [{**v, "id": por_sku[v["sku"]]["id"]} for v in variaciones if v["sku"] in por_sku],
+            "delete": [v["id"] for s, v in por_sku.items() if isinstance(s, str) and s.startswith(sku_base + "-")
+                       and s not in pedidas]}
+    ajenas = [s for s in por_sku if s not in pedidas and not (isinstance(s, str) and s.startswith(sku_base + "-"))]
+    if ajenas:
+        avisos.append(f"El producto tiene {len(ajenas)} variación(es) que no armó el taller: no las toqué.")
+    if any(lote.values()):
+        tienda.pedir("POST", f"/wc/v3/products/{pid}/variations/batch", {k: v for k, v in lote.items() if v})
+    _, quedaron = tienda.pedir("GET", f"/wc/v3/products/{pid}/variations", params={"per_page": 100})
+    return _lista(quedaron)
 
 
 def rutas_fotos(pub: dict, carpeta: str) -> tuple[list[str], list[str]]:
@@ -925,7 +1045,8 @@ class Servidor:
                 return {**previo[1], "repetido": True,
                         "mensaje": f"Ya lo hice hace {ahora - previo[0]:.0f} s. " + previo[1]["mensaje"]}, False
             pub = leer_publicacion(carpeta)
-            datos, categorias, etiquetas = armar_producto(pub)
+            datos, categorias, etiquetas = armar_producto(pub, meta_extra_de(raiz))
+            variaciones = armar_variaciones(pub)
             fotos, avisos = rutas_fotos(pub, carpeta)
             tienda = self.tienda()
             archivo_estado = os.path.join(carpeta, "producto", ESTADO)
@@ -967,7 +1088,17 @@ class Servidor:
                     raise Rechazo(f"El producto {pid} no quedó como borrador: revisalo en tu tienda ya mismo.")
             if visto.get("sku") != datos["sku"]:
                 avisos.append(f"La tienda le dejó otro SKU («{visto.get('sku')}»): revisalo en el borrador.")
-            if str(visto.get("regular_price")) != datos["regular_price"]:
+            if variaciones:
+                quedaron = {v.get("sku"): v for v in sincronizar_variaciones(tienda, pid, variaciones, datos["sku"],
+                                                                             avisos)}
+                for v in variaciones:
+                    vista = quedaron.get(v["sku"])
+                    if not vista:
+                        avisos.append(f"No quedó la variación «{v['sku']}»: revisala en el borrador.")
+                    elif str(vista.get("regular_price")) != v["regular_price"]:
+                        avisos.append(f"La variación «{v['sku']}» quedó en {vista.get('regular_price')} en vez de "
+                                      f"{v['regular_price']}: revisala en el borrador.")
+            elif str(visto.get("regular_price")) != datos["regular_price"]:
                 avisos.append(f"El precio quedó en {visto.get('regular_price')} en vez de {datos['regular_price']}: "
                               "revisalo en el borrador.")
             salida = {"cargado": True, "accion": accion, "id": pid, "estado": "borrador",
