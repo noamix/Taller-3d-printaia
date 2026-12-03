@@ -33,6 +33,10 @@ import comun  # noqa: E402
 LARGO_TITULO = 60           # el máximo de Mercado Libre
 LARGO_CORTA = 200
 LARGO_DESCRIPCION = 1500
+# Con las reglas de printaia (skill de cuenta printaia-cargar-productos) la descripción entera va de 250 a 400
+# palabras: el texto de venta pide más párrafos y suma "frase_seo", el medio de la meta descripción de Rank Math.
+LARGO_DESCRIPCION_PRINTAIA = 2800
+LARGO_FRASE_SEO = 90
 MAX_PALABRAS_CLAVE = 8
 MATERIALES = {"PLA", "PETG", "ABS", "ASA", "TPU", "PC", "PA", "PLA+", "CF", "3D"}
 
@@ -75,7 +79,7 @@ def _numero(texto: str) -> float:
 
 
 def datos_de(nombre, uso=None, material=None, color=None, categoria=None, medidas=None, informe_stl=None,
-             informe_gcode=None, peso=None, notas=None) -> dict:
+             informe_gcode=None, peso=None, notas=None, reglas=None) -> dict:
     """Los datos de la pieza que puede usar el texto (y nada más)."""
     stl = comun.cargar_json(informe_stl) if informe_stl else {}
     gcode = comun.cargar_json(informe_gcode) if informe_gcode else {}
@@ -88,7 +92,8 @@ def datos_de(nombre, uso=None, material=None, color=None, categoria=None, medida
             "material": comun.normalizar_material(material) or (gcode.get("material") if isinstance(gcode, dict) else None),
             "color": comun.una_linea(color, 40) or None, "categoria": comun.una_linea(categoria, 60) or None,
             "medidas_mm": [round(float(v), 1) for v in medidas_mm] if medidas_mm else None,
-            "peso_g": round(float(gramos)) if gramos else None, "notas": comun.una_linea(notas, 400) or None}
+            "peso_g": round(float(gramos)) if gramos else None, "notas": comun.una_linea(notas, 400) or None,
+            **({"reglas": reglas} if reglas else {})}
 
 
 def armar_prompt(datos: dict) -> str:
@@ -119,8 +124,14 @@ def armar_prompt(datos: dict) -> str:
         "producto, sin mayúsculas sostenidas ni palabras como oferta, gratis o envío. "
         "Respondé solo con un bloque de código JSON con estas claves: "
         f"\"titulo\" (hasta {LARGO_TITULO} caracteres), \"descripcion_corta\" (una o dos oraciones, hasta "
-        f"{LARGO_CORTA} caracteres), \"descripcion\" (dos párrafos cortos separados por una línea en blanco, sin "
-        "listas ni medidas) y \"palabras_clave\" (una lista de 5 a 8 palabras o frases cortas)."
+        f"{LARGO_CORTA} caracteres), "
+        + ("\"descripcion\" (de 3 a 5 párrafos separados por una línea en blanco, entre 200 y 320 palabras en total, "
+           "sin listas ni medidas: para qué sirve, cómo se usa, dónde queda bien y qué incluye; no hables del material "
+           "ni de sus cuidados), \"frase_seo\" (una frase de 50 a 80 caracteres que diga para qué sirve, sin el "
+           "nombre del producto ni punto final) "
+           if datos.get("reglas") == "printaia" else
+           "\"descripcion\" (dos párrafos cortos separados por una línea en blanco, sin listas ni medidas) ")
+        + "y \"palabras_clave\" (una lista de 5 a 8 palabras o frases cortas)."
     )
 
 
@@ -152,7 +163,7 @@ def _parrafos(texto: str) -> list[str]:
 
 
 def limpiar(textos: dict) -> dict:
-    """Los textos con los espacios ordenados y las palabras clave sin repetir."""
+    """Los textos con los espacios ordenados y las palabras clave sin repetir (y la frase SEO, si vino)."""
     claves, vistas = [], set()
     lista = textos.get("palabras_clave")
     for p in lista if isinstance(lista, list) else []:
@@ -163,7 +174,9 @@ def limpiar(textos: dict) -> dict:
     return {"titulo": re.sub(r"\s+", " ", str(textos.get("titulo") or "")).strip(),
             "descripcion_corta": re.sub(r"\s+", " ", str(textos.get("descripcion_corta") or "")).strip(),
             "descripcion": "\n\n".join(_parrafos(textos.get("descripcion"))),
-            "palabras_clave": claves[:MAX_PALABRAS_CLAVE]}
+            "palabras_clave": claves[:MAX_PALABRAS_CLAVE],
+            **({"frase_seo": re.sub(r"\s+", " ", str(textos["frase_seo"])).strip().rstrip(".")}
+               if isinstance(textos.get("frase_seo"), str) and textos["frase_seo"].strip() else {})}
 
 
 def _permitidos(datos: dict) -> list[tuple[float, str]]:
@@ -199,9 +212,13 @@ def revisar(textos: dict, datos: dict) -> list[str]:
         problemas.append(f"el título tiene {len(t['titulo'])} caracteres (máximo {LARGO_TITULO})")
     if len(t["descripcion_corta"]) > LARGO_CORTA:
         problemas.append(f"la descripción corta tiene {len(t['descripcion_corta'])} caracteres (máximo {LARGO_CORTA})")
-    if len(t["descripcion"]) > LARGO_DESCRIPCION:
-        problemas.append(f"la descripción tiene {len(t['descripcion'])} caracteres (máximo {LARGO_DESCRIPCION})")
-    todo = "\n".join([t["titulo"], t["descripcion_corta"], t["descripcion"], " ".join(t["palabras_clave"])])
+    largo = LARGO_DESCRIPCION_PRINTAIA if datos.get("reglas") == "printaia" else LARGO_DESCRIPCION
+    if len(t["descripcion"]) > largo:
+        problemas.append(f"la descripción tiene {len(t['descripcion'])} caracteres (máximo {largo})")
+    if len(t.get("frase_seo") or "") > LARGO_FRASE_SEO:
+        problemas.append(f"la frase SEO tiene {len(t['frase_seo'])} caracteres (máximo {LARGO_FRASE_SEO})")
+    todo = "\n".join([t["titulo"], t["descripcion_corta"], t["descripcion"], " ".join(t["palabras_clave"]),
+                      t.get("frase_seo") or ""])
     for patron, que in RIESGOS:
         # Nombrar lo que el producto guarda o para qué sirve no es afirmar una aptitud: «pastillas para
         # lavavajillas» es lo que va adentro del dispensador, no que la pieza vaya al lavavajillas.
@@ -258,6 +275,8 @@ def main(argv=None) -> None:
     p.add_argument("--peso", type=float, help="gramos, si no hay informe de G-code")
     p.add_argument("--notas", help="algo más que el texto puede decir (dicho por el usuario)")
     p.add_argument("--datos", type=Path, help="guarda los datos para la revisión")
+    p.add_argument("--reglas", choices=["printaia"],
+                   help="reglas propias de la tienda: con printaia, descripción más larga y frase para el SEO")
     r = sub.add_parser("revisar", help="revisa la respuesta y guarda textos.json")
     r.add_argument("--datos", type=Path, required=True)
     r.add_argument("--respuesta", type=Path, required=True, help="la respuesta copiada (o el JSON de Claude)")
@@ -268,7 +287,7 @@ def main(argv=None) -> None:
 
     if a.accion == "prompt":
         datos = datos_de(a.nombre, a.uso, a.material, a.color, a.categoria, a.medidas, a.informe_stl,
-                         a.informe_gcode, a.peso, a.notas)
+                         a.informe_gcode, a.peso, a.notas, a.reglas)
         if a.datos:
             a.datos.write_text(json.dumps(datos, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(armar_prompt(datos))

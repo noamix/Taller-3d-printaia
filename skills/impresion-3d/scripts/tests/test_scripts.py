@@ -667,6 +667,21 @@ class TestTienda(unittest.TestCase):
                 ruta = u.path.removeprefix("/wp-json")
                 datos = json.loads(cuerpo) if cuerpo and "json" in (self.headers.get("Content-Type") or "") else {}
                 m = re.fullmatch(r"/wc/v3/products/(\d+)", ruta)
+                mv = re.fullmatch(r"/wc/v3/products/(\d+)/variations(/batch)?", ruta)
+                if mv and int(mv.group(1)) in e["productos"]:
+                    variaciones = e["productos"][int(mv.group(1))].setdefault("_variaciones", {})
+                    if metodo == "POST" and mv.group(2):
+                        e.setdefault("lotes", []).append(datos)
+                        for v in datos.get("create", []):
+                            vid = 700 + len(e.setdefault("vids", []))
+                            e["vids"].append(vid)
+                            variaciones[vid] = {**v, "id": vid}
+                        for v in datos.get("update", []):
+                            variaciones[v["id"]].update(v)
+                        for vid in datos.get("delete", []):
+                            variaciones.pop(vid, None)
+                        return self.responder(200, {"create": [], "update": [], "delete": []})
+                    return self.responder(200, list(variaciones.values()))
                 if ruta == "/wp/v2/users/me":
                     return self.responder(200, {"name": "Leo"})
                 if ruta == "/wc/v3/products" and metodo == "GET":
@@ -791,6 +806,55 @@ class TestTienda(unittest.TestCase):
         self.assertFalse(error)
         self.assertEqual((publicado["cargado"], publicado["accion"]), (False, "ya_publicado"))
         self.assertEqual(self.e["productos"][salida["id"]]["regular_price"], "9100")
+
+    def test_variable_con_colores_y_seo(self):
+        """0.1.46: producto variable (una variación por color) y el SEO de Rank Math en meta_data."""
+        base = "P3D-20261122-kit"
+        self.pub["producto"].update({
+            "type": "variable",
+            "attributes": [{"name": "Color", "options": ["Negro", "Blanco"], "variation": True, "visible": True}],
+            "variations": [{"sku": f"{base}-NEGRO", "regular_price": "8700", "weight": "0.127",
+                            "attributes": [{"name": "Color", "option": "Negro"}]},
+                           {"sku": f"{base}-BLANCO", "regular_price": "8700", "weight": "0.127",
+                            "attributes": [{"name": "Color", "option": "Blanco"}]}],
+            "meta_data": [{"key": "rank_math_focus_keyword", "value": "kit de escuadras"},
+                          {"key": "rank_math_title", "value": "Kit de escuadras - Impresión 3D | PrintaIA"},
+                          {"key": "_otra_cosa", "value": "no va"}]})
+        self.escribir_pub()
+        srv = self.tm.Servidor(self.entorno)
+        salida, error = srv.cargar({"carpeta": "impresiones/2026-11-22_kit"})
+        self.assertFalse(error, salida)
+        p = self.e["productos"][salida["id"]]
+        self.assertEqual((p["type"], p["status"]), ("variable", "draft"))
+        self.assertNotIn("regular_price", p)                              # el precio va en cada variación
+        self.assertEqual(p["attributes"][0]["options"], ["Negro", "Blanco"])
+        self.assertEqual([m["key"] for m in p["meta_data"]], ["rank_math_focus_keyword", "rank_math_title"])
+        variaciones = sorted(v["sku"] for v in p["_variaciones"].values())
+        self.assertEqual(variaciones, [f"{base}-BLANCO", f"{base}-NEGRO"])
+        self.assertNotIn("variaci", " ".join(salida["avisos"]))
+        # Otra vez, sin el blanco, con otro precio y con una variación que no armó el taller: se actualiza la negra,
+        # se borra la blanca y la ajena queda.
+        p["_variaciones"][999] = {"id": 999, "sku": "OTRA", "regular_price": "1"}
+        self.pub["producto"]["variations"] = [{**self.pub["producto"]["variations"][0], "regular_price": "9000"}]
+        self.pub["producto"]["attributes"][0]["options"] = ["Negro"]
+        self.escribir_pub()
+        srv.recientes.clear()
+        otra, error = srv.cargar({"carpeta": "impresiones/2026-11-22_kit"})
+        self.assertFalse(error, otra)
+        quedaron = {v["sku"]: v for v in p["_variaciones"].values()}
+        self.assertEqual(sorted(quedaron), ["OTRA", f"{base}-NEGRO"])
+        self.assertEqual(quedaron[f"{base}-NEGRO"]["regular_price"], "9000")
+        self.assertIn("no armó el taller", " ".join(otra["avisos"]))
+        # Lo que no se acepta.
+        for cambio, texto in (({"variations": []}, "no trae variaciones"),
+                              ({"attributes": []}, "al menos un atributo"),
+                              ({"type": "grouped"}, "simples o variables")):
+            pub = json.loads(json.dumps(self.pub))
+            pub["producto"].update(cambio)
+            with self.assertRaises(self.tm.Rechazo) as error:
+                self.tm.armar_producto(pub)
+                self.tm.armar_variaciones(pub)
+            self.assertIn(texto, str(error.exception))
 
     def test_rechazos(self):
         import os
@@ -1439,6 +1503,114 @@ class TestPublicacion(unittest.TestCase):
             self.assertEqual(no.returncode, 1)
             self.assertIn("microondas", no.stdout)
             self.assertFalse((d / "no.json").exists())
+
+    def test_reglas_de_printaia(self):
+        """0.1.46: con la tienda printaia.com.ar, la ficha sigue la skill de cuenta printaia-cargar-productos."""
+        import producto_tienda
+        from PIL import Image
+        self.assertEqual(producto_tienda.reglas_de_tienda({"tienda": {"url": "https://printaia.com.ar"}}), "printaia")
+        self.assertEqual(producto_tienda.reglas_de_tienda({"tienda": {"url": "https://www.printaia.com.ar/"}}),
+                         "printaia")
+        self.assertIsNone(producto_tienda.reglas_de_tienda({"tienda": {"url": "https://noprintaia.com.ar"}}))
+        self.assertIsNone(producto_tienda.reglas_de_tienda({"tienda": {"url": "https://printaia.com.ar",
+                                                                        "reglas": "ninguna"}}))
+        self.assertEqual(producto_tienda.reglas_de_tienda({"tienda": {"reglas": "printaia"}}), "printaia")
+        self.assertIsNone(producto_tienda.reglas_de_tienda({"tienda": {"url": "https://printaia.com.ar"}}, "ninguna"))
+        meta, seo, avisos = producto_tienda.seo_printaia("Soporte para router (pared)", "Deja el router firme y "
+                                                         "ordenado en la pared del living o la oficina")
+        self.assertEqual(seo["palabra_clave"], "soporte para router")
+        self.assertEqual(seo["titulo"], "Soporte para router (pared) - Impresión 3D | PrintaIA")
+        self.assertTrue(seo["descripcion"].endswith("Envíos a todo el país."))
+        self.assertLessEqual(len(seo["descripcion"]), 160)
+        self.assertEqual([m["key"] for m in meta], ["rank_math_focus_keyword", "rank_math_title",
+                                                     "rank_math_description"])
+        largo = producto_tienda.seo_printaia("Organizador de cables para escritorio con tapa y tres divisiones", "x")
+        self.assertEqual(largo[1]["titulo"], "Organizador de cables para escritorio con tapa y tres divisiones | PrintaIA")
+        self.assertIn("título SEO", " ".join(largo[2]))
+        self.assertIn("meta descripción", " ".join(largo[2]))
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            producto = d / "producto"
+            producto.mkdir()
+            for nombre in (*FOTOS_POR_DEFECTO, "producto-5-tienda.jpg"):
+                (producto / nombre).write_bytes(b"\xff\xd8\xff")
+            Image.new("RGB", (400, 300), "red").save(d / "real.jpg")
+            (d / "stl.json").write_text(json.dumps({"medidas_mm": [60, 30, 40]}), encoding="utf-8")
+            (d / "gcode.json").write_text(json.dumps({"material": "PETG", "estimaciones": {"gramos": 25.4,
+                                                                                           "segundos": 5400}}),
+                                          encoding="utf-8")
+            tienda = {**TestCostos.CONFIG["tienda"], "url": "https://printaia.com.ar"}
+            (d / "config.json").write_text(json.dumps({**TestCostos.CONFIG, "tienda": tienda}), encoding="utf-8")
+            largo = " ".join(["Un párrafo de venta con varias palabras para llegar al largo que pide la tienda."] * 5)
+            (d / "textos.json").write_text(json.dumps({**self.BIEN, "descripcion": "\n\n".join([largo] * 4),
+                                                       "frase_seo": "Deja el router firme y ordenado en la pared "
+                                                                    "del living",
+                                                       "autor": "claude", "revisado": True, "cambios": []},
+                                                      ensure_ascii=False), encoding="utf-8")
+
+            def armar(*extra, codigo=0):
+                r = subprocess.run([sys.executable, str(SCRIPTS / "producto_tienda.py"), "--nombre", "Soporte para router",
+                                    "--material", "PETG", "--uso", "Colgar el router", "--informe-gcode",
+                                    str(d / "gcode.json"), "--informe-stl", str(d / "stl.json"), "--config",
+                                    str(d / "config.json"), "--margen", "40", "--salida", str(producto),
+                                    "--textos", str(d / "textos.json"), *extra], capture_output=True, text=True)
+                self.assertEqual(r.returncode, codigo, r.stderr)
+                return r, (json.loads((producto / "publicacion.json").read_text(encoding="utf-8")) if not codigo
+                           else None)
+            r, pub = armar("--colores", "Negro, Blanco, Azul oscuro", "--categoria", "Oficina, Regalos",
+                           "--etiquetas", "soporte,router,pared,oficina,organizador,cables,escritorio,living",
+                           "--fotos-reales", "../real.jpg", "--csv")
+            woo = pub["producto"]
+            self.assertTrue(woo["description"].startswith("<p><!--seo-claude--></p>\n<h2>Soporte para router</h2>"))
+            for sobra in ("lavavajillas", "consultanos", "líneas de capa"):
+                self.assertNotIn(sobra, woo["description"])
+            self.assertEqual(pub["aviso_3d"], "")
+            self.assertEqual(pub["reglas"], "printaia")
+            self.assertEqual([m["key"] for m in woo["meta_data"]], ["rank_math_focus_keyword", "rank_math_title",
+                                                                     "rank_math_description"])
+            self.assertIn("firme y ordenado", woo["meta_data"][2]["value"])
+            self.assertEqual(len(woo["tags"]), 8)
+            self.assertEqual(woo["tags"][0], {"name": "PETG"})
+            self.assertEqual(woo["type"], "variable")
+            self.assertEqual([v["sku"].rsplit("-", 2)[-2:] for v in woo["variations"]][2], ["AZUL", "OSCURO"])
+            self.assertTrue(all(len(v["sku"]) <= 50 for v in woo["variations"]))
+            self.assertEqual(woo["attributes"][0]["options"], ["Negro", "Blanco", "Azul oscuro"])
+            self.assertNotIn("producto-5-tienda.jpg", pub["fotos"])
+            self.assertEqual(pub["fotos"][0], "real-1.jpg")
+            with Image.open(producto / "real-1.jpg") as foto:
+                self.assertEqual(foto.size, (1200, 1200))
+                self.assertEqual(foto.getpixel((5, 5)), (255, 255, 255))
+            filas = list(__import__("csv").reader((producto / "producto_woocommerce.csv").open(encoding="utf-8")))
+            self.assertEqual([f[0] for f in filas[1:]], ["variable", "variation", "variation", "variation"])
+            self.assertIn("Meta: rank_math_title", filas[0])
+            self.assertEqual(filas[2][2], woo["sku"])                               # Parent
+            pagina = (producto / "vista-previa.html").read_text(encoding="utf-8")
+            self.assertIn("Rank Math", pagina)
+            self.assertIn("3 colores", pagina)
+            self.assertIn("Reglas de la tienda: printaia", r.stdout)
+            # Más de 2 categorías (sin contar Regalos) no va.
+            r, _ = armar("--categoria", "Oficina, Hogar y deco, Herramientas", codigo=1)
+            self.assertIn("1 o 2 categorías", r.stderr)
+            # Con --reglas ninguna vuelve la ficha de siempre.
+            _, pub = armar("--reglas", "ninguna")
+            self.assertNotIn("seo-claude", pub["producto"]["description"])
+            self.assertIn("líneas de capa", pub["producto"]["description"])
+            self.assertNotIn("meta_data", pub["producto"])
+            self.assertIn("producto-5-tienda.jpg", pub["fotos"])
+
+    def test_textos_para_printaia(self):
+        import textos_ia
+        datos = {**self.DATOS, "reglas": "printaia"}
+        pedido = textos_ia.armar_prompt(datos)
+        self.assertIn("frase_seo", pedido)
+        self.assertIn("entre 200 y 320 palabras", pedido)
+        self.assertNotIn("frase_seo", textos_ia.armar_prompt(self.DATOS))
+        largo = "\n\n".join(["Dejá el router a la vista y ordenado en la pared. " * 8] * 4)
+        bien = {**self.BIEN, "descripcion": largo, "frase_seo": "Deja el router firme en la pared."}
+        self.assertEqual(textos_ia.revisar(bien, datos), [])
+        self.assertIn("caracteres", " ".join(textos_ia.revisar(bien, self.DATOS)))      # sin reglas, es largo
+        self.assertEqual(textos_ia.limpiar(bien)["frase_seo"], "Deja el router firme en la pared")
+        self.assertIn("envío", " ".join(textos_ia.revisar({**bien, "frase_seo": "Con envío gratis"}, datos)))
 
     def test_ficha_y_vista_previa(self):
         import vista_publicacion
