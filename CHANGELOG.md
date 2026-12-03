@@ -1,5 +1,12 @@
 # Cambios
 
+## 0.1.46 (03/12/2026)
+
+**La versión, igual en todos lados.** En la revisión del 03/12 (pedido de Leo: «revisá el plugin en git») apareció que entre la 0.1.40 y la 0.1.45 solo se subía el número en `plugin.json` y `marketplace.json`: `instalar.sh` y `comun.py` seguían en 0.1.42, y `instalar.ps1`, `DISCLAIMER.md` y el ejemplo de `references/configuracion.md` en 0.1.39. Al instalar, la configuración anotaba como aceptada una versión vieja.
+
+- Los 7 lugares dicen la misma versión.
+- 1 prueba nueva (`TestVersion`, 133 en total, 1 se saltea): falla si alguno queda distinto de `plugin.json` o si el CHANGELOG no empieza por esa versión.
+
 ## 0.1.45 (02/12/2026)
 
 **La papelera también sirve para los modelos descartados de un lote.** Lo que faltó en el lote 9 de Printables: el florero con el STL roto quedó en `descartados/2026-12/` y Leo pidió mandarlo a la papelera, pero `mandar_a_la_papelera` solo aceptaba piezas.

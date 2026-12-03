@@ -1197,6 +1197,28 @@ def revisar_powershell(texto: str) -> list[str]:
     return errores + (["cadena entre comillas dobles sin cerrar"] if len(modo) > 1 else [])
 
 
+class TestVersion(unittest.TestCase):
+    """La versión del plugin es la misma en los 7 lugares donde está escrita (entre la 0.1.40 y la 0.1.45 quedaron
+    5 atrás, en 0.1.39 y 0.1.42)."""
+
+    def test_la_version_es_la_misma_en_todos_lados(self):
+        def leer(ruta):
+            return (RAIZ / ruta).read_text(encoding="utf-8-sig")
+        version = json.loads(leer(".claude-plugin/plugin.json"))["version"]
+        lugares = {
+            ".claude-plugin/marketplace.json": [p["version"] for p in json.loads(leer(".claude-plugin/marketplace.json"))["plugins"]],
+            "DISCLAIMER.md": re.findall(r"versión (\d+\.\d+\.\d+)\.", leer("DISCLAIMER.md")),
+            "instalador/instalar.sh": re.findall(r'^VERSION_PLUGIN="([\d.]+)"', leer("instalador/instalar.sh"), re.M),
+            "instalador/instalar.ps1": re.findall(r"^\$VersionPlugin = '([\d.]+)'", leer("instalador/instalar.ps1"), re.M),
+            "references/configuracion.md": re.findall(r'"version_plugin": "([\d.]+)"',
+                                                      leer("skills/impresion-3d/references/configuracion.md")),
+            "comun.py": re.findall(r'^VERSION_PLUGIN = "([\d.]+)"', leer("skills/impresion-3d/scripts/comun.py"), re.M),
+        }
+        for lugar, halladas in lugares.items():
+            self.assertEqual(halladas, [version], lugar)
+        self.assertEqual(re.findall(r"^## (\d+\.\d+\.\d+) ", leer("CHANGELOG.md"), re.M)[0], version, "CHANGELOG.md")
+
+
 class TestTiendaParaTodos(unittest.TestCase):
     """0.1.36: el conector de la tienda como un método más: Windows, macOS a mano y la guía para el usuario."""
 
